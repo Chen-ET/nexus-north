@@ -4,7 +4,7 @@
 
 ## 开始使用
 
-要求 Node.js >= 22.12.0；当前已锁定 Electron 45.6.0、electron-builder 26.18.0、TypeScript 5.9.3。Windows x64 使用 NSIS 安装包；macOS 支持 Apple Silicon arm64 和 Intel x64，当前运行时最低要求 macOS 13。正式 Mac DMG、签名和公证在 Mac 构建机上完成。
+要求 Node.js >= 22.12.0；当前已锁定 Electron 45.6.0、electron-builder 26.18.0、TypeScript 5.9.3。Windows x64 使用 NSIS 安装包；macOS 正式发布仅提供 Apple Silicon arm64，当前运行时最低要求 macOS 13。Intel x64 仍可本地手动构建，但不再进入 GitHub Actions 发布，也不接收自动更新。
 
 ```powershell
 npm ci
@@ -107,9 +107,10 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 
 业务页面继续随 Web 发布更新。Windows 与 macOS 安装包统一由 GitHub Actions 构建并发布到 GitHub，下载地址统一使用 `ghfast.top` 镜像前缀。
 
-- **统一构建**：GitHub Actions 同时构建 Windows x64 与 macOS arm64/x64，三路成功后发布同一个 GitHub Release。
+- **统一构建**：GitHub Actions 构建 Windows x64 与 macOS arm64，全部成功后才发布同一个 GitHub Release。macOS Intel 构建已移除以节省额度。
 - **多源更新中心**：点击“检查客户端更新”打开独立窗口，实时探测 `ghfast.top`、`gh.inkchills.cn`、`github.tbap.top`、`github.ikgy.top`、`gh.sixyin.com`、`gh.dpik.top` 和 GitHub 官方直连（固定最后）。源列表按每页 4 个分页；支持自动选延迟最低源或手动指定，选择结果持久化，并同时作用于清单与安装包下载。
 - Gitee 不参与构建、版本或自动更新；客户端不包含任何发布令牌。
+- 构建缓存：`setup-node` 复用 npm 下载缓存，`actions/cache` 按 `package-lock.json` 缓存 Electron 与 electron-builder 二进制，`npm ci` 使用 `--prefer-offline`。
 - Artifacts 使用 `upload-artifact@v7` 单文件上传，直接下载 EXE/DMG，不再额外套 ZIP。
 - 所有平台只在用户点击“下载更新”后传输安装包；检查时默认选中“稍后”，关闭提示不下载。
 - Windows 确认后下载 EXE，完成后直接弹出“更新下载完成，是否立即安装？”，提供稍后/立即安装；无需另点设置菜单。Mac 内测版本确认后下载对应架构 DMG，校验通过后提示打开，由用户按系统提示替换应用。
@@ -117,7 +118,7 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 - 正式签名 Mac 保留原生更新安装路径，同样需要用户确认下载与安装。
 - 启动后及每四小时后台检查只提醒，不下载安装包。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
-GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [update-source.json](update-source.json) 中统一配置。线上最新 Release 已更新到 v0.2.27，`ghfast.top` 的 Windows 清单可读取；本次多源更新中心改动仍需重新运行工作流发布新版本。
+GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [update-source.json](update-source.json) 中统一配置。线上最新 Release 为 v0.2.28，但该版本由旧代码构建，不含更新中心。包含多源更新中心的 v0.2.29 已在本地完整构建；GitHub Actions 当前受账户账单限制，需修复账单后运行工作流，或按 [手工发布说明](release/README-0.2.29.md) 上传 Release。
 
 ## 验证与打包
 
@@ -149,7 +150,7 @@ npm run dist:win -- --publish never
 
 Mac 安装版必须先移入“应用程序”目录才能进入业务页面。从 DMG、下载目录等位置打开会提示“移到应用程序并重新打开 / 退出”；取消或移动失败则退出，同名替换需再次确认，旧版运行中则要求先退出。Windows 和开发模式不受影响。
 
-在 Mac 上执行 `npm run dist:mac:arm64 -- --publish never` 或 `npm run dist:mac:x64 -- --publish never`，生成对应 DMG 与 ZIP；`npm run dist:mac` 可同时构建两种架构。默认使用本地 ad-hoc 签名，正式 Developer ID 签名与公证需配置 Apple 凭据。
+在 Mac 上执行 `npm run dist:mac:arm64 -- --publish never` 生成正式发布的 Apple Silicon DMG 与 ZIP。Intel 如需本地测试可执行 `npm run dist:mac:x64 -- --publish never`，但 CI 不再构建或发布该架构。默认使用本地 ad-hoc 签名，正式 Developer ID 签名与公证需配置 Apple 凭据。
 
 当前 Windows 主机不能通过 electron-builder 直接构建 Mac 包。额外提供的 `release/macos-preview/*-unsigned.zip` 是校验官方运行时后组装的未签名预览，保留 UNIX 执行位和框架链接，需转交测试 Mac 完成本地签名和真机验证。不能将结构校验当作启动或公证验收。
 

@@ -16,12 +16,11 @@ function fixture(t, missing = false) {
   const entry = name => ({ url: name, size: 100, sha512: 'test-hash' })
   const documents = [
     { version, files: [entry(`nexus-north-${version}-x64-setup.exe`)] },
-    { version, files: [entry(`nexus-north-${version}-mac-arm64.zip`), entry(`nexus-north-${version}-mac-arm64.dmg`)] },
-    { version, files: [entry(`nexus-north-${version}-mac-x64.zip`), entry(`nexus-north-${version}-mac-x64.dmg`)] }
+    { version, files: [entry(`nexus-north-${version}-mac-arm64.zip`), entry(`nexus-north-${version}-mac-arm64.dmg`)] }
   ]
-  const fragments = ['windows.yml', 'macos-arm64.yml', 'macos-x64.yml'].map((name, index) => ({ id: index + 1, name }))
+  const fragments = ['windows.yml', 'macos-arm64.yml'].map((name, index) => ({ id: index + 1, name }))
   let assets = [...fragments, ...documents.flatMap(document => document.files.map((file, index) => ({ id: 10 + index, name: file.url, size: file.size })))]
-  if (missing) assets = assets.filter(asset => !asset.name.endsWith('mac-x64.zip'))
+  if (missing) assets = assets.filter(asset => !asset.name.endsWith('mac-arm64.zip'))
   const uploaded = new Map()
   const deleted = []
   let published = false
@@ -41,7 +40,7 @@ function fixture(t, missing = false) {
     assert.equal(url.hostname, 'api.github.com')
     if (options.method === 'PATCH') {
       assert.equal(uploaded.size, 2)
-      assert.equal(deleted.length, 3)
+      assert.equal(deleted.length, 2)
       assert.equal(JSON.parse(options.body).draft, false)
       published = true
       return json({ html_url: `https://github.com/${repository}/releases/tag/v${version}` })
@@ -78,12 +77,12 @@ test('空下载仓库返回初始化 README 指引，不自动创建公开提交
   })
   await assert.rejects(prepare(), /README/)
 })
-test('全部安装文件就绪后合并双架构元数据，再将草稿变为公开更新', async t => {
+test('全部安装文件就绪后合并 Apple Silicon 元数据，再将草稿变为公开更新', async t => {
   const state = fixture(t)
   await publish()
   assert.equal(state.published(), true)
   const mac = state.uploaded.get('latest-mac.yml')
-  assert.equal(mac.files.length, 4)
+  assert.equal(mac.files.length, 2)
   assert.equal(mac.macSigned, false)
   assert.ok(mac.files.every(file => file.url.startsWith(`https://ghfast.top/https://github.com/${repository}/releases/download/v${version}/`)))
   assert.equal(state.uploaded.get('latest.yml').files.length, 1)

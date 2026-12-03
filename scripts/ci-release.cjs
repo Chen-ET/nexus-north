@@ -123,7 +123,7 @@ async function publish() {
   const release = await draft(); const version = buildVersion()
   const assets = await request(`/releases/${release.id}/assets?per_page=100`)
   const fragments = []
-  for (const platform of ['windows', 'macos-arm64', 'macos-x64']) {
+  for (const platform of ['windows', 'macos-arm64']) {
     const asset = assets.find(file => file.name === `${platform}.yml`)
     if (!asset) throw new Error(`Missing ${platform} metadata`)
     fragments.push({ asset, data: yaml.load(await download(asset)) })
@@ -131,7 +131,7 @@ async function publish() {
   const windows = applyDownloadMirror(mergeMetadata([fragments[0].data], version, repository))
   const mac = applyDownloadMirror(mergeMetadata(fragments.slice(1).map(fragment => fragment.data), version, repository))
   mac.macSigned = process.env.NEXUS_MAC_SIGN === '1'
-  if (!mac.files.some(file => file.url.includes('-arm64.zip')) || !mac.files.some(file => file.url.includes('-x64.zip'))) throw new Error('Both Mac architectures are required')
+  if (!mac.files.some(file => file.url.includes('-arm64.zip'))) throw new Error('Apple Silicon Mac ZIP is required')
   for (const metadata of [windows, mac]) for (const file of metadata.files) {
     const name = path.posix.basename(new URL(file.url.replace(source.downloadMirror, '')).pathname)
     const actual = assets.find(asset => asset.name === name)
@@ -143,10 +143,9 @@ async function publish() {
   const base = source.downloadMirror + `https://github.com/${repository}/releases/download/v${version}`
   const links = [
     `[Windows x64 安装器](${base}/nexus-north-${version}-x64-setup.exe)`,
-    `[Mac Apple Silicon 安装器](${base}/nexus-north-${version}-mac-arm64.dmg)`,
-    `[Mac Intel 安装器](${base}/nexus-north-${version}-mac-x64.dmg)`
+    `[Mac Apple Silicon 安装器](${base}/nexus-north-${version}-mac-arm64.dmg)`
   ]
-  const notes = `## Nexus North ${version}\n\n${links.map(link => '- ' + link).join('\n')}\n\nMac: ${mac.macSigned ? 'Developer ID 签名并公证。' : '本地 ad-hoc 签名的内测包，未进行 Apple 公证；自动安装需正式签名版本。'}\n\n下载地址通过 ${source.downloadMirror} 镜像。客户端可点击“检查客户端更新”，更新不会强制重启未保存的工作。`
+  const notes = `## Nexus North ${version}\n\n${links.map(link => '- ' + link).join('\n')}\n\nMac: ${mac.macSigned ? 'Developer ID 签名并公证。' : '本地 ad-hoc 签名的内测包，未进行 Apple 公证；自动安装需正式签名版本。'} macOS 仅发布 Apple Silicon，Intel 构建已停止。\n\n下载地址通过 ${source.downloadMirror} 镜像。客户端可点击“检查客户端更新”，更新不会强制重启未保存的工作。`
   const published = await request(`/releases/${release.id}`, 'PATCH', { draft: false, prerelease: false, make_latest: 'true', body: notes })
   summary(`${notes}\n\n[发布页面](${published.html_url})`)
   console.log(`Published ${published.html_url}`)

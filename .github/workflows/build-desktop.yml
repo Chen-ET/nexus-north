@@ -7,7 +7,7 @@ on:
         type: boolean
         default: true
       build_macos:
-        description: Build Apple Silicon and Intel macOS packages
+        description: Build Apple Silicon macOS package
         type: boolean
         default: true
       publish_update:
@@ -65,7 +65,17 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - run: npm ci
+          cache-dependency-path: package-lock.json
+      - name: Cache Electron and builder binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\electron\Cache
+            ~\AppData\Local\electron-builder\Cache
+          key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            electron-${{ runner.os }}-
+      - run: npm ci --prefer-offline
       - run: node scripts/ci-release.cjs stamp
       - run: npm test
       - run: npm run smoke:notifications
@@ -84,16 +94,8 @@ jobs:
   macos:
     needs: prepare
     if: inputs.build_macos
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            os: macos-15
-          - arch: x64
-            os: macos-15-intel
     env:
       DESKTOP_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       DESKTOP_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
@@ -104,7 +106,17 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - run: npm ci
+          cache-dependency-path: package-lock.json
+      - name: Cache Electron and builder binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            electron-${{ runner.os }}-
+      - run: npm ci --prefer-offline
       - run: node scripts/ci-release.cjs stamp
       - run: npm test
       - run: npm run smoke:notifications
@@ -125,18 +137,18 @@ jobs:
           else
             unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
           fi
-          npm run dist:mac:${{ matrix.arch }} -- --publish never
+          npm run dist:mac:arm64 -- --publish never
       - name: Verify application signature
-        run: codesign --verify --deep --strict --verbose=2 "release/macos-${{ matrix.arch }}/mac${{ matrix.arch == 'arm64' && '-arm64' || '' }}/Nexus North.app"
+        run: codesign --verify --deep --strict --verbose=2 "release/macos-arm64/mac-arm64/Nexus North.app"
       - uses: actions/upload-artifact@v7.0.2
         with:
-          path: release/macos-${{ matrix.arch }}/nexus-north-${{ needs.prepare.outputs.version }}-mac-${{ matrix.arch }}.dmg
+          path: release/macos-arm64/nexus-north-${{ needs.prepare.outputs.version }}-mac-arm64.dmg
           archive: false
           if-no-files-found: error
           retention-days: 7
       - name: Upload verified macOS update assets to draft
         if: needs.prepare.outputs.publish == 'true'
-        run: node scripts/ci-release.cjs upload macos-${{ matrix.arch }}
+        run: node scripts/ci-release.cjs upload macos-arm64
         env:
           RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
   publish:

@@ -5,7 +5,7 @@
 ```text
 GitHub Actions
   ├─ Windows x64 构建
-  └─ macOS arm64/x64 构建
+  └─ macOS arm64 构建
         ↓
 GitHub Release（真实文件）
         ↓
@@ -38,7 +38,7 @@ Windows / macOS 客户端更新
 
 1. 运行 GitHub Actions `Build desktop packages`。
 2. `build_windows=true`、`build_macos=true`、`publish_update=true`。
-3. 三路构建全部成功后，合并更新清单。
+3. Windows 与 macOS arm64 全部构建成功后，合并更新清单。
 4. 清单内所有安装包 URL 改写为 `https://ghfast.top/https://github.com/...`。
 5. 发布 GitHub Release；客户端读取镜像清单并下载镜像文件。
 
@@ -61,7 +61,7 @@ Windows / macOS 客户端更新
 
 用户选择的源会同时作用于清单读取和安装包下载：客户端读取清单后，会把其中的 GitHub Release 文件地址重新加上当前镜像前缀；选择 GitHub 官方源时则恢复为原始 GitHub 地址。
 
-当前镜像列表（均实测能返回 v0.2.27 清单并支持安装包下载）：
+当前镜像列表（均实测能返回最新清单并支持 Windows 安装包下载）：
 
 1. `ghfast.top`
 2. `gh.inkchills.cn`
@@ -95,4 +95,4 @@ Windows / macOS 客户端更新
 
 ## 当前状态
 
-线上最新 Release 为 v0.2.27，`ghfast.top` 的 `latest.yml` 与 Windows 安装包地址已验证可读取。本次“多源更新中心 + 按所选源重写下载地址”的改动仍需重新运行 GitHub Actions 发布新版本；只有新 Release 生成并确认镜像清单包含该版本后，更新中心的自动探测才算线上生效。
+线上最新 Release 为 v0.2.28，但该版本由旧代码构建，不含多源更新中心。包含本改动的 v0.2.29 已在本地完整构建，GitHub Actions 当前被账户账单/额度限制阻止，需修复账单后运行工作流，或按 `release/README-0.2.29.md` 手工上传 EXE、`latest.yml` 和旧版 `latest-mac.yml`。只有新 Release 发布并确认镜像清单包含 v0.2.29 后，其他电脑才能通过自动更新获得更新中心。

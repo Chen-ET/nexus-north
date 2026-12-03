@@ -2,8 +2,8 @@
 
 ## 架构
 
-- `arm64`：Apple Silicon（M 系列芯片）。
-- `x64`：Intel Mac。
+- `arm64`：Apple Silicon（M 系列芯片），正式发布架构。
+- `x64`：Intel Mac，仅保留本地手动构建，不进入 CI 发布，也不接收自动更新。
 - 两者使用同一套 Web、通知桥接、托盘偏好和审批跳转逻辑。
 - 当前 Electron 45.6.0 的两种官方运行时均要求 macOS 13.0 或以上。
 
@@ -26,10 +26,9 @@ npm ci
 npm test
 npm run smoke:notifications
 npm run dist:mac:arm64 -- --publish never
-npm run dist:mac:x64 -- --publish never
 ```
 
-分别输出到 `release/macos-arm64` 和 `release/macos-x64`。也可运行 `npm run dist:mac` 一次生成两种架构，输出到 `release/macos`。两个架构都有拖入 Applications 的品牌化 DMG，以及供更新系统使用的 ZIP。
+正式发布只生成 `release/macos-arm64`，包含拖入 Applications 的品牌化 DMG 和供更新系统使用的 ZIP。Intel 如需本地测试可单独执行 `npm run dist:mac:x64 -- --publish never`，但不会上传到 Release。
 
 默认在 Mac 上使用 ad-hoc 本地签名，不进行 Apple 公证，适合内部验证。正式分发使用 Developer ID 证书和公证：
 
@@ -47,7 +46,8 @@ npm run dist:mac:arm64 -- --publish never
 [构建流程](../.github/workflows/build-desktop.yml) 通过 `workflow_dispatch` 手动执行：
 
 - Windows runner：生成 NSIS 安装器。
-- macOS runner：并行生成 arm64、x64 的 DMG 与 ZIP，并验证应用签名。
+- macOS runner：只生成 arm64 的 DMG 与 ZIP，并验证应用签名；Intel 构建已移除以节省 Actions 额度。
+- Windows 与 macOS 都缓存 `electron` 和 `electron-builder` 下载目录，缓存键跟随 `package-lock.json`；npm 依赖由 `setup-node` 的 npm cache 复用，安装使用 `--prefer-offline`。
 - Artifacts 直接提供 Windows EXE 与 Mac DMG；Mac 更新 ZIP 只用于 Release 后台更新链路。
 - `publish_update` 默认开启，完整构建后会按工作流发布到独立公开下载仓库；需先配置 `RELEASES_TOKEN`，详见 [客户端更新说明](client-updates.md)。部分平台测试构建应关闭该选项。
 - `release_version` 留空时自动递增；`sign_macos` 默认关闭。开启签名时需在 GitHub Secrets 配置 `MAC_CSC_LINK`、`MAC_CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。

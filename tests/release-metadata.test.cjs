@@ -7,7 +7,7 @@ test('每次 workflow 使用更高的稳定版本，拒绝无效版本与空版�
   assert.equal(createVersion('0.1.7', 6, '0.2.0'), '0.2.0')
   assert.throws(() => createVersion('0.1.7', 6, 'bad'))
 })
-test('合并 Mac 两种架构元数据并固定到不可变版本下载地址', () => {
+test('合并 Mac 更新元数据并固定到不可变版本下载地址', () => {
   const metadata = arch => ({ version: '0.1.12', files: [{ url: `nexus-north-0.1.12-mac-${arch}.zip`, sha512: 'hash', size: 100 }], path: `nexus-north-0.1.12-mac-${arch}.zip`, sha512: 'hash' })
   const merged = mergeMetadata([metadata('arm64'), metadata('x64')], '0.1.12', 'Chen-ET/nexus-north-releases')
   assert.equal(merged.files.length, 2)
