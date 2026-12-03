@@ -27,14 +27,15 @@ const screen = document.querySelector('.startup-screen')
 
 window.updateStartupProgress = value => {
   const progress = Math.max(0, Math.min(100, Number(value) || 0))
-  const position = progress / 100 * 7
+  const position = progress / 100 * 6
   percentLabel.textContent = String(Math.floor(progress)).padStart(2, '0')
 
   stars.forEach((star, index) => {
-    star.classList.toggle('active', progress >= index / 7 * 100)
+    star.classList.toggle('active', progress >= index / 6 * 100)
   })
-  segments.forEach((segment, index) => {
-    const portion = Math.max(0, Math.min(1, position - index))
+  segments.forEach(segment => {
+    const segmentIndex = Number(segment.dataset.segment)
+    const portion = Math.max(0, Math.min(1, position - segmentIndex))
     segment.style.strokeDashoffset = String(1 - portion)
   })
 

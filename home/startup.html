@@ -27,14 +27,14 @@
         <svg class="constellation" viewBox="0 0 760 300" aria-label="北斗七星加载星图">
           <defs>
             <filter id="star-glow" x="-300%" y="-300%" width="700%" height="700%"><feGaussianBlur stdDeviation="5" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-            <linearGradient id="line-gradient" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#5f9ea6"/><stop offset=".55" stop-color="#88d8ce"/><stop offset="1" stop-color="#d1f5ed"/></linearGradient>
+            <linearGradient id="line-gradient" gradientUnits="userSpaceOnUse" x1="260" y1="230" x2="700" y2="45"><stop stop-color="#5f9ea6"/><stop offset=".55" stop-color="#88d8ce"/><stop offset="1" stop-color="#d1f5ed"/></linearGradient>
           </defs>
           <g class="base-lines"><path d="M700 45 605 85 500 125 405 145 370 230 260 190 260 80 405 145"/></g>
           <g class="progress-lines">
             <path pathLength="1" data-segment="0" d="M700 45 605 85"/><path pathLength="1" data-segment="1" d="M605 85 500 125"/>
             <path pathLength="1" data-segment="2" d="M500 125 405 145"/><path pathLength="1" data-segment="3" d="M405 145 370 230"/>
             <path pathLength="1" data-segment="4" d="M370 230 260 190"/><path pathLength="1" data-segment="5" d="M260 190 260 80"/>
-            <path pathLength="1" data-segment="6" d="M260 80 405 145"/>
+            <path pathLength="1" data-segment="5" d="M405 145 260 80"/>
           </g>
           <g class="dipper-stars">
             <g class="dipper-star" data-star="0" transform="translate(700 45)"><circle class="star-halo" r="20"/><circle class="star-core" r="4" filter="url(#star-glow)"/><text x="12" y="-13">摇光</text><text class="star-latin" x="12" y="20">ALKAID</text></g>
