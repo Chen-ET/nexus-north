@@ -17,7 +17,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--arch', choices=['arm64', 'x64'], required=True)
 args = parser.parse_args()
 package = json.loads((root/'package.json').read_text(encoding='utf-8'))
-brand = json.loads((root/'branding.json').read_text(encoding='utf-8'))
+brand = json.loads((root/'config/branding.json').read_text(encoding='utf-8'))
 version = package['version']
 electron_version = package['devDependencies']['electron']
 filename = f'electron-v{electron_version}-darwin-{args.arch}.zip'
@@ -98,7 +98,7 @@ with zipfile.ZipFile(runtime) as source, zipfile.ZipFile(output, 'w', compressio
     add_file(target, resources+'app.asar', asar.read_bytes())
     add_file(target, resources+'app.icns', (root/brand['macIcon']).read_bytes())
     add_file(target, resources+'desktop.json', (root/'config/desktop.json').read_bytes())
-    add_file(target, resources+'entitlements.mac.plist', (root/'installer/entitlements.mac.plist').read_bytes())
+    add_file(target, resources+'entitlements.mac.plist', (root/'build/installer/entitlements.mac.plist').read_bytes())
     unpacked = asar.with_name('app.asar.unpacked')
     if unpacked.exists():
         for file in unpacked.rglob('*'):
@@ -147,3 +147,4 @@ with zipfile.ZipFile(output) as archive:
     print('MAC_PREVIEW_VERIFIED', args.arch, 'MachO=', hex(cpu), 'symlinks=', len(links), 'minimumMacOS=', info.get('LSMinimumSystemVersion'))
 print(output)
 print('SHA256', hashlib.sha256(output.read_bytes()).hexdigest())
+

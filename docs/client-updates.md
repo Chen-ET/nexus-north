@@ -21,7 +21,7 @@ Windows / macOS 客户端更新
 
 ## 配置
 
-[update-source.json](../update-source.json)：
+[update-source.json](../config/update-source.json)：
 
 ```json
 {
@@ -55,7 +55,7 @@ Windows / macOS 客户端更新
 - 源较多时每页显示 4 个，可翻页查看；
 - 重新探测、检查并下载更新。
 
-源顺序在 `update-source.json` 的 `mirrors` 中配置，GitHub 官方直连固定排在最后并标注“官方”。自动/手动选择保存在用户偏好中，重装或重启后继续生效。
+源顺序在 `config/update-source.json` 的 `mirrors` 中配置，GitHub 官方直连固定排在最后并标注“官方”。自动/手动选择保存在用户偏好中，重装或重启后继续生效。
 
 自动模式只选择探测成功的源；不可用的镜像不会进入下载流程。手动选择的源不可用时，下载按钮会禁用，避免下载到错误响应。
 
@@ -91,7 +91,7 @@ Windows / macOS 客户端更新
 - 清单和安装包都经过同一镜像，客户端仍会校验清单中的 SHA-512，但无法防御同时篡改清单与文件的镜像；
 - 当前安装包未配置 Windows 代码签名，建议后续逐步启用代码签名。
 
-如镜像停服，需要修改 `update-source.json` 的 `downloadMirror` 和 `feedUrl`，重新发布客户端才能切换。
+如镜像停服，需要修改 `config/update-source.json` 的 `downloadMirror` 和 `feedUrl`，重新发布客户端才能切换。
 
 ## 当前状态
 

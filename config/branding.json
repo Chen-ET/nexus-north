@@ -1,0 +1,11 @@
+{
+  "name": "Nexus North",
+  "appId": "com.nexus-north.desktop",
+  "packageName": "nexus-north",
+  "tagline": "Your workspace, connected.",
+  "icon": "build/assets/app.png",
+  "windowsIcon": "build/assets/app.ico",
+  "trayIcon": "build/assets/tray.png",
+  "macIcon": "build/assets/app.icns",
+  "macTrayIcon": "build/assets/trayTemplate.png"
+}

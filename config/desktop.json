@@ -3,6 +3,6 @@
   "allowedOrigins": ["https://yibeishipinkeji.xyz"],
   "authOrigins": ["https://login.dingtalk.com"],
   "closeToTray": true,
-  "webVersionUrl": "",
+  "webVersionUrl": "https://yibei.yibeishipinkeji.xyz:30443/desktop-version.json",
   "webVersionIntervalSeconds": 300
 }

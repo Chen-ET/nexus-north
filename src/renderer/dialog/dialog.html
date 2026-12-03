@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src desktop:; style-src desktop:; script-src desktop:; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="dark">
+  <title>Nexus North</title>
+  <link rel="stylesheet" href="desktop://dialog/dialog.css">
+  <script src="desktop://dialog/dialog.js" defer></script>
+</head>
+<body>
+  <header class="titlebar">
+    <img src="desktop://assets/app.png" alt="">
+    <strong>Nexus North</strong>
+    <span class="divider"></span>
+    <span id="window-title">提示</span>
+    <button class="close" id="close" type="button" aria-label="关闭">×</button>
+  </header>
+  <main>
+    <div class="dialog-icon" id="dialog-icon" aria-hidden="true"></div>
+    <div class="copy">
+      <h1 id="message"></h1>
+      <p id="detail"></p>
+      <label class="remember" id="remember"><input type="checkbox" id="checkbox"><span class="box"></span><span id="checkbox-label"></span></label>
+    </div>
+  </main>
+  <footer id="actions"></footer>
+</body>
+</html>

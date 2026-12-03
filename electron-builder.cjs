@@ -1,5 +1,5 @@
-const brand = require('./branding.json')
-const updates = require('./update-source.json')
+const brand = require('./config/branding.json')
+const updates = require('./config/update-source.json')
 module.exports = {
   appId: brand.appId,
   productName: brand.name,
@@ -7,8 +7,8 @@ module.exports = {
   asar: true,
   compression: 'maximum',
   electronLanguages: ['zh-CN', 'en-US'],
-  directories: { output: 'release' },
-  files: ['dist/**/*', 'home/**/*', 'assets/app.png', 'assets/app.ico', 'assets/app.icns', 'assets/tray.png', 'assets/trayTemplate*.png', 'branding.json', 'update-source.json', 'package.json'],
+  directories: { output: 'release', buildResources: 'build' },
+  files: ['dist/**/*', 'src/renderer/**/*', 'build/assets/app.png', 'build/assets/app.ico', 'build/assets/app.icns', 'build/assets/tray.png', 'build/assets/trayTemplate*.png', 'config/branding.json', 'config/update-source.json', 'package.json'],
   extraResources: [{ from: 'config/desktop.json', to: 'desktop.json' }],
   publish: { provider: 'generic', url: updates.feedUrl },
   extraMetadata: { nexusMacSigned: process.env.NEXUS_MAC_SIGN === '1' },
@@ -21,15 +21,15 @@ module.exports = {
     identity: process.env.NEXUS_MAC_SIGN === '1' ? undefined : process.platform === 'darwin' ? '-' : null,
     hardenedRuntime: process.env.NEXUS_MAC_SIGN === '1',
     notarize: process.env.NEXUS_MAC_SIGN === '1',
-    entitlements: 'installer/entitlements.mac.plist',
-    entitlementsInherit: 'installer/entitlements.mac.plist',
+    entitlements: 'build/installer/entitlements.mac.plist',
+    entitlementsInherit: 'build/installer/entitlements.mac.plist',
     extendInfo: {
       NSCameraUsageDescription: '允许 Nexus North 在会议或业务操作中使用摄像头。',
       NSMicrophoneUsageDescription: '允许 Nexus North 在会议或业务操作中使用麦克风。'
     }
   },
   dmg: {
-    background: 'assets/dmg-background.png',
+    background: 'build/assets/dmg-background.png',
     window: { width: 620, height: 420 },
     iconSize: 96,
     iconTextSize: 14,
@@ -45,10 +45,10 @@ module.exports = {
     uninstallDisplayName: brand.name,
     installerIcon: brand.windowsIcon,
     uninstallerIcon: brand.windowsIcon,
-    installerHeader: 'assets/installer-header.bmp',
-    installerSidebar: 'assets/installer-sidebar.bmp',
-    uninstallerSidebar: 'assets/installer-sidebar.bmp',
-    include: 'installer/branding.nsh',
+    installerHeader: 'build/assets/installer-header.bmp',
+    installerSidebar: 'build/assets/installer-sidebar.bmp',
+    uninstallerSidebar: 'build/assets/installer-sidebar.bmp',
+    include: 'build/installer/branding.nsh',
     installerLanguages: ['zh_CN'],
     language: '2052',
     displayLanguageSelector: false

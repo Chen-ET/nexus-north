@@ -4,7 +4,7 @@ const crypto = require('node:crypto')
 const yaml = require('js-yaml')
 const { createVersion, compareVersions, validateRepository, assetName, mergeMetadata } = require('./release-metadata.cjs')
 const root = path.resolve(__dirname, '..')
-const source = require('../update-source.json')
+const source = require('../config/update-source.json')
 const repository = validateRepository(source.repository)
 const apiBase = `https://api.github.com/repos/${repository}`
 function applyDownloadMirror(metadata) {
@@ -160,3 +160,4 @@ async function main() {
 }
 module.exports = { prepare, publish }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1 })
+

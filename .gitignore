@@ -2,7 +2,12 @@ node_modules/
 dist/
 release/
 *.log
+*.tsbuildinfo
+.env.local
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
 .desktop-smoke/
 .tools/
 artifacts/
-.env.local

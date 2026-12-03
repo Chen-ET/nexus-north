@@ -21,25 +21,38 @@ npm start
 Remove-Item Env:NEXUS_DESKTOP_URL
 ```
 
-## 工程内容
+## 项目结构
+
+```text
+src/
+  main/          Electron 主进程（入口 index.ts）
+  preload/       隔离预加载脚本
+  renderer/      本地页面：home、startup、dialog、update、workspace-nav
+build/
+  assets/        应用图标、托盘、DMG 与安装器素材
+  installer/     NSIS、PowerShell 关闭逻辑、macOS entitlements
+config/          品牌、更新源和默认运行配置
+scripts/         开发启动、品牌生成、发布与预览脚本
+tests/
+  unit/          纯逻辑单元测试
+  integration/   安装器、发布、工作流与桌面集成测试
+docs/            架构与运维说明
+```
 
 | 路径 | 用途 |
 | --- | --- |
-| [主进程](src/main.ts) | 窗口、菜单、托盘、下载、权限、故障页、更新 |
-| [本地导航首页](home/index.html) | 小功能方块、两栏布局、本地轮播图与资讯公告，随客户端打包 |
-| [北斗七星启动页](home/startup.html) | 与显示器同宽高比的独立无边框启动窗口，5 秒随机快慢的星图进度与淡出切换 |
-| [配置和地址策略](src/config.ts) | HTTPS 校验、可信来源、运行时配置合并 |
+| [主进程入口](src/main/index.ts) | 窗口、菜单、托盘、下载、权限、故障页、更新 |
+| [本地导航首页](src/renderer/home/index.html) | 小功能方块、两栏布局、轮播与公告 |
+| [北斗七星启动页](src/renderer/startup/startup.html) | 独立无边框启动窗口与随机进度 |
+| [配置和地址策略](src/main/config.ts) | HTTPS 校验、可信来源、运行时配置合并 |
 | [默认配置](config/desktop.json) | 打包时复制到应用资源目录 |
-| [连接状态页](src/connection.ts) | 启动加载、错误分类、重试和日志入口 |
-| [窗口与关闭偏好](src/preferences.ts) | 窗口几何恢复、最大化状态和关闭选择 |
-| [日志轮转](src/logger.ts) | 限制日志大小及清理敏感查询参数 |
-| [策略测试](tests/config.test.cjs) | 域名伪装、协议、版本地址和来源验证 |
-| [工程配置](package.json) | 构建脚本与依赖 |
-| [品牌配置](branding.json) | 显示名称、Windows 应用标识及图标路径 |
-| [安装器配置](electron-builder.cjs) | 从品牌配置生成安装器、快捷方式及卸载名称 |
-| [安装器页面](installer/branding.nsh) | NSIS Modern UI 2 欢迎页与完成页 |
+| [品牌配置](config/branding.json) | 显示名称、应用标识及图标路径 |
+| [更新源](config/update-source.json) | GitHub Release、镜像和客户端更新地址 |
+| [工程配置](electron-builder.cjs) | 安装器、快捷方式、签名与打包范围 |
+| [安装器页面](build/installer/branding.nsh) | NSIS Modern UI 2 欢迎页与完成页 |
+| [单元测试](tests/unit/config.test.cjs) | 域名伪装、协议、版本地址和来源验证 |
 
-使用受控 [Preload](src/preload.cts) 暴露通知上下文、通知发送和站内跳转订阅三个接口。只在主业务来源的顶层页面暴露，主进程再次校验窗口、Frame、来源、账号范围及消息字段；钉钉授权页不能调用。页面无法使用 Node.js、文件系统或通用 IPC，继续遵循 CSP、CORS 与证书规则。
+使用受控 [Preload](src/preload/app.cts) 暴露通知上下文、通知发送和站内跳转订阅三个接口。只在主业务来源的顶层页面暴露，主进程再次校验窗口、Frame、来源、账号范围及消息字段；钉钉授权页不能调用。页面无法使用 Node.js、文件系统或通用 IPC，继续遵循 CSP、CORS 与证书规则。
 
 ## 配置
 
@@ -66,7 +79,7 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 - 正在运行的页面不会自动替换。可开启版本文件检测，在原生提示中选择稍后或刷新，避免强制中断编辑和生成任务。
 - 检测使用首次成功读取的版本作为本次运行基线；后续版本变化才提示。它不会读取或判断页面内部实际构建版本，也不会绕过站点自身的 Service Worker 缓存。
 
-可由现有 CI 在每次 Web 发布时生成以下内容，部署到同域的 `/desktop-version.json`，并将对应完整地址写入 `webVersionUrl`：
+完整步骤见 [Web 版本提示配置](docs/web-version.md)。可由现有 CI 在每次 Web 发布时生成以下内容，部署到同域的 `/desktop-version.json`，并将对应完整地址写入 `webVersionUrl`：
 
 ```json
 { "version": "2026-12-03-build-001" }
@@ -108,6 +121,8 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 业务页面继续随 Web 发布更新。Windows 与 macOS 安装包统一由 GitHub Actions 构建并发布到 GitHub，下载地址统一使用 `ghfast.top` 镜像前缀。
 
 - **统一构建**：GitHub Actions 构建 Windows x64 与 macOS arm64，全部成功后才发布同一个 GitHub Release。macOS Intel 构建已移除以节省额度。
+- **统一应用内弹窗**：关闭确认、外部链接、权限、下载、Web 版本、客户端更新、Mac 更新和安装确认均使用深色玻璃弹窗，自绘标题栏、应用图标、类型图标、按钮和“记住选择”，长内容自动增高并在上限内滚动。
+- **业务可用性**：首页“综合工作台”方块每 30 秒用工作台网络会话探测真实业务地址，显示在线延迟、较慢、需登录、服务异常或无法连接；进入工作台后停止轮询。
 - **多源更新中心**：点击“检查客户端更新”打开独立窗口，实时探测 `ghfast.top`、`gh.inkchills.cn`、`github.tbap.top`、`github.ikgy.top`、`gh.sixyin.com`、`gh.dpik.top` 和 GitHub 官方直连（固定最后）。源列表按每页 4 个分页；支持自动选延迟最低源或手动指定，选择结果持久化，并同时作用于清单与安装包下载。
 - Gitee 不参与构建、版本或自动更新；客户端不包含任何发布令牌。
 - 构建缓存：`setup-node` 复用 npm 下载缓存，`actions/cache` 按 `package-lock.json` 缓存 Electron 与 electron-builder 二进制，`npm ci` 使用 `--prefer-offline`。
@@ -118,7 +133,7 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 - 正式签名 Mac 保留原生更新安装路径，同样需要用户确认下载与安装。
 - 启动后及每四小时后台检查只提醒，不下载安装包。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
-GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [update-source.json](update-source.json) 中统一配置。线上最新 Release 为 v0.2.28，但该版本由旧代码构建，不含更新中心。包含多源更新中心的 v0.2.29 已在本地完整构建；GitHub Actions 当前受账户账单限制，需修复账单后运行工作流，或按 [手工发布说明](release/README-0.2.29.md) 上传 Release。
+GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.28，但该版本由旧代码构建，不含更新中心。包含多源更新中心的 v0.2.29 已在本地完整构建；GitHub Actions 当前受账户账单限制，需修复账单后运行工作流，或按 [手工发布说明](release/README-0.2.29.md) 上传 Release。
 
 ## 验证与打包
 
@@ -158,7 +173,7 @@ Mac 安装版必须先移入“应用程序”目录才能进入业务页面。�
 
 ## 统一品牌与安装界面
 
-当前桌面品牌统一为 **Nexus North**，名称与应用标识来自 [品牌配置](branding.json)。窗口标题固定为品牌名，线上页面标题仍保持原样；任务栏、托盘、应用图标、快捷方式、Windows 已安装应用、安装器和卸载器统一使用该品牌。下载通知以品牌名为标题、事件和文件名为正文，Windows 通知来源使用同一 AppUserModelID；实际通知显示仍受系统通知设置影响。开发模式下 Windows 可能保留 Electron 的通知注册，正式身份以安装器创建的快捷方式为准。
+当前桌面品牌统一为 **Nexus North**，名称与应用标识来自 [品牌配置](config/branding.json)。窗口标题固定为品牌名，线上页面标题仍保持原样；任务栏、托盘、应用图标、快捷方式、Windows 已安装应用、安装器和卸载器统一使用该品牌。下载通知以品牌名为标题、事件和文件名为正文，Windows 通知来源使用同一 AppUserModelID；实际通知显示仍受系统通知设置影响。开发模式下 Windows 可能保留 Electron 的通知注册，正式身份以安装器创建的快捷方式为准。
 
 沿用原 App ID、包名和用户数据目录，升级后继续使用原登录会话及窗口偏好。原运行配置中的 `appName` 不再控制品牌，避免局部改名导致安装器与应用不一致。改品牌显示名称后需重新构建外壳；更换 App ID 属于独立应用身份迁移，不应随意修改。
 
@@ -178,3 +193,4 @@ Mac 安装版必须先移入“应用程序”目录才能进入业务页面。�
 - [electron-vite](https://electron-vite.org/)：MIT，更适合本地维护 Vue/React 渲染层的桌面项目；本工程直接加载线上站点，因此使用 TypeScript 编译即可。
 
 本工程使用 Electron + electron-builder，便于保持外壳小而独立。安全配置参考 [Electron 官方建议](https://www.electronjs.org/docs/latest/tutorial/security)。
+

@@ -4,9 +4,9 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 root = Path(__file__).resolve().parent.parent
-brand = json.loads((root / 'branding.json').read_text(encoding='utf-8'))
-assets = root / 'assets'
-assets.mkdir(exist_ok=True)
+brand = json.loads((root / 'config/branding.json').read_text(encoding='utf-8'))
+assets = root / 'build/assets'
+assets.mkdir(parents=True, exist_ok=True)
 scale = 4
 logo = Image.new('RGBA', (256*scale, 256*scale))
 draw = ImageDraw.Draw(logo)
@@ -66,3 +66,4 @@ dd.line((326,181,340,195,326,209), fill='#39a9a6', width=3)
 dd.text((182,343), 'Drag the app into Applications', font=font(16), fill='#53627a')
 dmg.save(assets/'dmg-background.png')
 print('Generated Windows and macOS icons and installer artwork')
+

@@ -7,7 +7,7 @@
 - 两者使用同一套 Web、通知桥接、托盘偏好和审批跳转逻辑。
 - 当前 Electron 45.6.0 的两种官方运行时均要求 macOS 13.0 或以上。
 
-应用名称、Bundle ID 和图标由 [品牌配置](../branding.json) 统一管理。Mac 使用 ICNS 图标和支持深浅模式的菜单栏 Template 图标；窗口内没有工具栏，系统菜单提供退出、编辑和窗口操作。
+应用名称、Bundle ID 和图标由 [品牌配置](../config/branding.json) 统一管理。Mac 使用 ICNS 图标和支持深浅模式的菜单栏 Template 图标；窗口内没有工具栏，系统菜单提供退出、编辑和窗口操作。
 
 ## 安装位置要求
 
@@ -77,3 +77,4 @@ python scripts/build-macos-preview.py --arch x64
 在测试 Mac 上使用系统归档实用工具解压，再运行附带的本地签名步骤。它不会安装证书或关闭 Gatekeeper；macOS 安全策略仍可能阻止未公证包启动。正式分发应使用上面的 Mac 原生构建流程。
 
 预览脚本会核验主程序 Mach-O 架构、执行位、Bundle ID、版本、ASAR 内容哈希和框架符号链接。结构检查不等价于 Mac 上的启动、登录、通知、审批跳转验收。
+
