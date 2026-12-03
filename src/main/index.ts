@@ -179,9 +179,12 @@ function showWorkspaceNavigation(workspace = true): void {
       event.preventDefault()
       if (url === 'desktop://action/home') loadHome()
       else if (url === 'desktop://action/web-update') void checkWebVersion(true)
+      else if (url === 'desktop://action/client-update') void openUpdateCenter()
       else if (url === 'desktop://action/settings') showSettingsMenu()
     })
-    void workspaceNavView.webContents.loadURL(`desktop://workspace-nav/${workspace ? 'workspace' : ''}`).catch(error => log(`工作台导航加载失败: ${error.message}`))
+    void workspaceNavView.webContents.loadURL(`desktop://workspace-nav/${workspace ? 'workspace' : ''}`)
+      .then(() => refreshClientUpdateBadge())
+      .catch(error => log(`工作台导航加载失败: ${error.message}`))
   }
   mainWindow.contentView.removeChildView(workspaceNavView)
   mainWindow.contentView.addChildView(workspaceNavView)
@@ -580,9 +583,22 @@ async function fetchMacDmg(asset: DmgAsset, manual: boolean, useProgress = false
     else if (manual && !quitting) await showAppDialog({ type: 'warning', title: 'Mac 更新安装包', message: 'Mac 更新安装包下载失败', detail: '请检查网络并重试。校验失败的临时文件不会用于安装。' }, mainWindow)
   } finally { updateDownloading = false; dmgAbort = undefined }
 }
+function refreshClientUpdateBadge(): void {
+  if (!workspaceNavView || workspaceNavView.webContents.isDestroyed()) return
+  const version = updateAvailableVersion
+  const label = updateReady ? '客户端更新已下载，点击安装' : version ? `发现客户端新版本 ${version}` : ''
+  void workspaceNavView.webContents.executeJavaScript(`(() => {
+    const badge = document.querySelector('#client-update')
+    if (!badge) return
+    badge.hidden = ${version ? 'false' : 'true'}
+    badge.title = ${JSON.stringify(label)}
+    badge.setAttribute('aria-label', ${JSON.stringify(label || '客户端更新')})
+  })()`).catch(() => {})
+}
 function announceAvailableUpdate(version: string): void {
   updateAvailableVersion = version
   refreshTrayMenu()
+  refreshClientUpdateBadge()
   if (lastUpdateNoticeVersion === version || !Notification.isSupported()) return
   lastUpdateNoticeVersion = version
   updateNotice?.close()
@@ -671,12 +687,13 @@ async function checkShellUpdate(manual = false, sourceId?: string, downloadImmed
     applyUpdateSource(source)
     const result = await autoUpdater.checkForUpdates()
     if (!result?.isUpdateAvailable) {
-      updateAvailableVersion = ''; updateNotice?.close(); refreshTrayMenu()
+      updateAvailableVersion = ''; updateNotice?.close(); refreshTrayMenu(); refreshClientUpdateBadge()
       if (manual) await showAppDialog({ title: '客户端更新', message: '当前客户端已是最新版本。', detail: `当前版本：${app.getVersion()}` }, mainWindow)
       return
     }
     updateAvailableVersion = result.updateInfo.version
     refreshTrayMenu()
+    refreshClientUpdateBadge()
     const signed = (result.updateInfo as typeof result.updateInfo & { macSigned?: boolean }).macSigned === true
     const version = result.updateInfo.version
     const startDownload = (): void => {
@@ -743,7 +760,7 @@ function setupUpdater(): void {
     },
     later: () => {}
   })
-  autoUpdater.on('update-available', info => { updateAvailableVersion = info.version; refreshTrayMenu() })
+  autoUpdater.on('update-available', info => { updateAvailableVersion = info.version; refreshTrayMenu(); refreshClientUpdateBadge() })
   autoUpdater.on('download-progress', progress => {
     updatePercent = progress.percent
     const bytesPerSecond = Math.max(0, progress.bytesPerSecond || 0)
@@ -760,6 +777,7 @@ function setupUpdater(): void {
   autoUpdater.on('update-downloaded', () => {
     updateDownloading = false; updateReady = true; updatePercent = 100
     refreshTrayMenu()
+    refreshClientUpdateBadge()
     if (updateProgress?.isOpen) {
       showMain()
       updateProgress.ready(updateAvailableVersion, '立即更新')
@@ -1008,6 +1026,29 @@ async function start(): Promise<void> {
     { role: 'appMenu', label: BRAND.name }, { role: 'editMenu' }, { role: 'windowMenu' }
   ]) : null)
   if (smoke) {
+    if (process.argv.includes('--smoke-client-badge')) {
+      updateAvailableVersion = '0.2.45'
+      showWorkspaceNavigation(false)
+      for (let attempt = 0; attempt < 30; attempt++) {
+        if (workspaceNavView && !workspaceNavView.webContents.isLoading()) break
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+      refreshClientUpdateBadge()
+      await new Promise(resolve => setTimeout(resolve, 200))
+      const badge = await workspaceNavView!.webContents.executeJavaScript(`(() => {
+        const node = document.querySelector('#client-update')
+        return { hidden: node.hidden, title: node.title, href: node.getAttribute('href'), dot: Boolean(node.querySelector('i')) }
+      })()`)
+      if (process.env.NEXUS_BADGE_SCREENSHOT) {
+        const { mkdirSync, writeFileSync } = await import('node:fs')
+        mkdirSync(process.env.NEXUS_BADGE_SCREENSHOT, { recursive: true })
+        writeFileSync(path.join(process.env.NEXUS_BADGE_SCREENSHOT, 'titlebar-badge.png'), (await workspaceNavView!.webContents.capturePage()).toPNG())
+      }
+      log(`CLIENT_BADGE_SMOKE ${JSON.stringify(badge)}`)
+      if (badge.hidden || !badge.title.includes('0.2.45') || badge.href !== 'desktop://action/client-update' || !badge.dot) throw new Error('客户端更新徽标状态错误')
+      app.quit()
+      return
+    }
     if (process.argv.includes('--smoke-update-progress')) {
       updateProgress = new UpdateProgressWindow({ parent: () => mainWindow, install: () => {}, later: () => {} })
       updateProgress.show({
