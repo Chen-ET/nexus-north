@@ -11,7 +11,7 @@ on:
         type: boolean
         default: true
       publish_update:
-        description: Publish a client update to the public download repository (requires both platforms)
+        description: Publish to Gitee primary and GitHub backup (requires both platforms)
         type: boolean
         default: true
       release_version:
@@ -42,6 +42,11 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Validate Gitee publishing credential
+        if: inputs.publish_update
+        run: node -e "if (!process.env.GITEE_TOKEN) throw new Error('Configure GitHub Secret GITEE_TOKEN before publishing')"
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
       - id: release
         run: node scripts/ci-release.cjs prepare
         env:
@@ -158,3 +163,22 @@ jobs:
           DESKTOP_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           DESKTOP_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
           NEXUS_MAC_SIGN: ${{ inputs.sign_macos && '1' || '0' }}
+  mirror_gitee:
+    needs: [prepare, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.prepare.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - name: Mirror verified release to Gitee primary distribution
+        run: node scripts/gitee-release.cjs
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          DESKTOP_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}

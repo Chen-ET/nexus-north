@@ -1,66 +1,85 @@
-# Actions 构建后在客户端检查更新
+# GitHub 构建、Gitee 主分发与 GitHub 备用分发
 
-## 下载方式
+## 分工与地址
 
-- Actions 的单文件安装器使用 `upload-artifact@v7` 的 `archive: false`：Windows 下载 EXE，Mac 下载 DMG，没有额外 ZIP 外壳。
-- Artifacts 仍有仓库权限与有效期，因此客户端更新使用独立的公开下载仓库 Release。
-- 下载仓库为 `Chen-ET/nexus-north-releases`，源码仓库继续为 `Chen-ET/nexus-north`。
-- Release 内保留 Mac 更新 ZIP、blockmap 和更新描述供程序读取；用户下载入口只展示 EXE/DMG。
+- 源码与 Windows/macOS 构建仍在 GitHub Actions：`Chen-ET/nexus-north`。
+- 主分发：[Gitee 下载仓库](https://gitee.com/topdust/nexus-north-releases/releases)。客户端通过 Gitee 公共 API 读取正式 Release，不依赖可能返回网页或验证码的仓库 raw 页面。
+- 备用分发：[GitHub 下载仓库](https://github.com/Chen-ET/nexus-north-releases/releases)。保留原有 Release、安装文件和 `latest.yml` / `latest-mac.yml`，已安装旧客户端仍能使用。
+- GitHub Artifacts 继续提供单文件 EXE/DMG 供人工下载；它们不是客户端更新源。
 
-## 一次性 GitHub 设置
+## 一次性配置
 
-1. 创建 **Public** 仓库 `Chen-ET/nexus-north-releases`，勾选初始化 README。仓库只用于发布文件；公开安装包可被任何人下载。
-2. 创建 fine-grained PAT，仅授权该下载仓库，Repository permissions 设为 **Contents: Read and write**。这是流水线跨仓库创建 Release 和上传文件所需的权限。
-3. 在源码仓库 Settings → Secrets and variables → Actions 添加名为 **RELEASES_TOKEN** 的 Secret，保存上述凭据。不要写入源代码、客户端配置或聊天记录。
-4. 通过 IDEA 提交并推送本次代码和工作流。
-5. 在源码仓库 Actions 中运行 Build desktop packages：`build_windows=true`、`build_macos=true`、`publish_update=true`。首次没有 Apple 凭据时保持 `sign_macos=false`。
+在 **GitHub 源码仓库**的 Settings → Secrets and variables → Actions 配置：
 
-无需让源码仓库公开，也不需要给每台客户端配置 GitHub Token。默认 GITHUB_TOKEN 只对应源码仓库，不能代替跨仓库的 RELEASES_TOKEN。
+| Secret | 用途 |
+| --- | --- |
+| `RELEASES_TOKEN` | 原有 GitHub 公开下载仓库的 Contents 读写权限，继续保留 |
+| `GITEE_TOKEN` | 对 `topdust/nexus-north-releases` 有 Release/附件写权限的 Gitee 私人令牌，按 Gitee 令牌页面授权仓库 API 权限 |
+| Mac 签名凭据 | 与原工作流一致，仅正式签名构建需要 |
 
-## 每次构建与发布
+Gitee 仓库需公开且初始化了默认分支。当前已经通过公共 API 确认仓库为公开仓库、默认分支为 `master`。不要将令牌写入仓库、客户端配置或聊天；客户端公开访问 Release，不携带令牌。
 
-`release_version` 留空会生成递增的稳定版本。先使用源码基础版本的 patch 加 workflow run number；如果已发布版本更高，则在最新发布版本上递增 patch。也可以输入明确的 `major.minor.patch`，必须高于已经发布的版本。
+推送代码后，运行 `Build desktop packages`：
 
-完整流程为：准备版本与草稿 → 三路构建和验证 → 安装器直接上传 Artifacts → 所有更新文件上传草稿 → 合并校验更新描述 → 公开完整 Release。
+- `build_windows=true`、`build_macos=true`、`publish_update=true`。
+- `release_version` 可以留空自动递增；明确填写时必须高于已发布版本。
+- 未配置 Apple Developer ID 时保持 `sign_macos=false`。
+- 仅构建部分平台时关闭 `publish_update`，从 Artifacts 获取测试包。
 
-发布更新必须 Windows 和 Mac 两个平台都构建成功，避免某个平台的客户端读到不完整发布。只需部分平台的测试包时关闭 `publish_update`，仍可从 Artifacts 直接下载安装器。
+## 发布顺序与失败处理
 
-构建或上传失败时，草稿不会成为客户端更新源。已公开版本不覆盖；若留下失败草稿，请新建一次 Run workflow 或使用更高版本，不要直接覆盖已用的版本号。
+1. GitHub 生成版本，准备原有草稿 Release。
+2. Windows、Mac arm64、Mac x64 分别构建和校验，上传更新文件。
+3. 所有平台成功后合并更新元数据，公开完整的 **GitHub 备用 Release**。
+4. `mirror_gitee` 作业把同一版本的安装文件逐一下载并核对 SHA-512，再上传至 Gitee 的预览 Release。
+5. 通过匿名公开链接回读 Gitee 附件，重新验证长度和 SHA-512。所有文件通过后才写入完整更新清单并转成正式 Release。
 
-## 客户端行为
+完整清单保存在 Gitee Release 描述的 `nexus-update-v1` 机器标记中，列出 Windows、两种 Mac 架构的文件、版本、长度、SHA-512 和 Mac 签名状态。客户端跳过预览版本以及没有完整标记的 Release，按语义版本号选择最新的完整正式版本。
 
-新安装包默认使用：
+Gitee 上传、附件额度、匿名下载或校验失败时，镜像作业失败，Gitee 留在预览状态；GitHub 备用已发布版本不会删除。可在修正额度/权限/网络问题后重新运行失败的 `mirror_gitee` 作业，同版本预览附件会先回读校验再复用，避免盲目覆盖正式版本。重新运行整个工作流会生成新版本。
 
-```text
-https://github.com/Chen-ET/nexus-north-releases/releases/latest/download/
-```
+**需要一次真实 Actions 运行验收 Gitee 账户的附件额度和匿名下载可用性。** 本地模拟测试不代表实际完成过数百 MB 文件上传；若 Gitee 返回无文件名的非标准下载地址，脚本会停止发布，不把无法被原生更新器使用的链接写入正式源。
 
-所有平台默认只检查，不自动下载安装包。手动点击托盘“检查客户端更新”发现新版本时，先显示“稍后 / 下载更新”，默认选中“稍后”；关闭或选择稍后不会下载。只有明确点击“下载更新”后才开始传输。启动后及每四小时的后台检查只发提醒，同一版本在一次运行中不重复提醒。
+## 客户端主备行为
 
-Windows 确认后下载 EXE，下载过程中可再次点击查看进度；完成后仍由用户确认重启安装，退出时不自动安装。
+新版使用更新配置中的 `primary`（Gitee），原有 `feedUrl` 保留为 GitHub 备用。检查 Gitee 失败或找不到完整正式版本时切到 GitHub；Gitee 下载失败时，重新检查 GitHub，并且只在 **版本号、文件长度、SHA-512、Mac 签名状态完全相同** 时继续下载。备用不一致会停止并要求重新检查更新，不会静默更换版本或降级。
 
-发布脚本把更新文件地址固定到不可变的 `releases/download/v版本/文件名`，避免检查后又发布新版时下载地址漂移。上传时核对本地 SHA-512、远端大小和可用的远端 SHA-256。
+Gitee 有可读的完整旧版本时，客户端按主源返回的版本判断；镜像发布失败不会把 GitHub 上的新版伪装成 Gitee 已发布版本。需要关注 `mirror_gitee` 作业成功状态。
 
-Mac 默认 ad-hoc 内测签名包在用户确认下载后，选择对应 arm64/x64 的 DMG（支持 Apple Silicon 上的 Rosetta 识别），流式下载到用户数据目录的 `updates/mac-dmg` 缓存。只有文件长度和 SHA-512 均匹配才标记为“已下载”；损坏或中断的临时文件不会用于安装，已验证缓存可复用。
+旧客户端仍只认识 GitHub 地址：先通过原 GitHub 更新安装一次包含 Gitee 提供器的新版本，之后才会默认优先访问 Gitee。不能仅修改旧客户端 URL 就让它解析 Gitee API。
 
-下载完成后提示打开安装包；只有用户点击“打开 DMG 安装包”才会交给系统打开，打开前还会再次校验文件。用户保存工作、退出旧客户端，再按 macOS 提示将新版拖入 Applications 替换。不会自动覆盖 Applications、移除隔离属性或关闭 Gatekeeper；文件完整性校验也不代表 Apple 已公证。Mac 上的挂载与替换流程仍需真机验收。
+自定义 `shellUpdateUrl` 继续作为独立通用更新源使用；显式空字符串仍表示关闭更新。只有使用内置默认地址时，才启用内置 Gitee/GitHub 主备策略。
 
-已有正式签名的应用与新版本都正式签名时，保留原生更新路径，但下载和安装同样需要用户确认。两种架构的更新描述会合并保留，由设备选择对应文件。
+## 下载完成后立即询问安装
 
-## 已安装旧客户端如何首次启用
+启动后和每四小时的后台检查只提示新版本，不自动下载。手动确认“下载更新”后开始下载。
 
-推荐先安装一次包含新更新配置的安装包，之后即可直接检查更新。
+Windows 原生更新完成后直接弹出 **“更新下载完成，是否立即安装？”**，提供“稍后”和“立即安装”：
 
-Windows 旧版也支持手动设置用户级配置：在 `%APPDATA%/nexus-north/desktop.json` 中新增或修改下面这个字段，保留其他已有配置，重启客户端：
+- 默认“稍后”，关闭对话框不会安装，也不会在退出时自动安装。
+- 点击“立即安装”后退出客户端并启动安装器。
+- 选择“稍后”后，仍可从标题栏设置或托盘“安装已下载的更新”再次打开确认。
+- 防止重复完成事件或连续点击叠加安装确认窗口。
 
-```json
-{
-  "shellUpdateUrl": "https://github.com/Chen-ET/nexus-north-releases/releases/latest/download/"
-}
-```
+Mac ad-hoc 版本下载对应架构 DMG，校验后提示打开，由用户按 macOS 流程替换。正式签名版本继续使用原生更新安装，也需要安装确认。
 
-必须先完成一次成功的公开 Release 发布。单独有 Actions Artifacts、未公开的草稿、或者同版本重复构建，都不会变成可安装的新版本。显式把 `shellUpdateUrl` 设置为空字符串仍表示关闭更新。
+## Windows 安装器误报客户端无法关闭
 
-## 状态与边界
+原 electron-builder 安装模板按 `$INSTDIR` 的路径前缀查找进程。如果安装器/提权助手位于该目录下，也可能被视为运行中的应用，出现“后台只剩安装程序仍要求关闭”的误报。
 
-当前代码与本地回归验证不代表已在远程完成发布：下载仓库、Secret 和首次 Actions 运行需要在你的 GitHub 账号下配置。当前会话没有可用的 GitHub API 认证，没有创建远程仓库、设置 Secret 或发布远程版本。
+新版覆盖 `customCheckAppRunning`：
+
+- 只匹配 `$INSTDIR\Nexus North.exe`，大小写不敏感，不匹配目录内的安装器、`resources\elevate.exe` 或其他安装目录。
+- 没有实际客户端时直接继续。
+- 手动覆盖安装会先提示保存工作和关闭客户端；用户确认后请求关闭，等待后只终止精确匹配的客户端进程。
+- 无法读取进程路径或因权限无法关闭时停止并明确提示，不将“检测失败”解释成“已关闭”。
+
+**已经下载的旧安装器不能靠反复点击重试修复其检测逻辑，需使用包含本次修改的新安装器。**
+
+## 验证与当前状态
+
+本地测试覆盖了目录前缀误报、无客户端检查、下载后立即询问、选择稍后不安装、主备文件一致性、Gitee 未完成版本过滤、附件上传与回读失败时不发布。Gitee 发布相关测试使用模拟 API，没有创建真实版本。
+
+本次会话未设置远程 Secret、推送源码或触发 GitHub Actions，也未向 Gitee/GitHub 发布新版本。正式上线需配置 `GITEE_TOKEN`、推送代码并运行工作流，然后验收从旧版升级、后台驻留时安装及匿名下载。只有实际运行成功才视为分发生效。
+
+API 参考：[Gitee 官方 API 文档](https://gitee.com/api/v5/swagger)。

@@ -107,15 +107,17 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 
 业务页面继续随 Web 发布更新；客户端安装包通过 GitHub Actions 和独立公开下载仓库发布。
 
-- [更新源](update-source.json) 配置为 `Chen-ET/nexus-north-releases`，客户端不包含 GitHub Token。
-- Run workflow 默认生成递增版本；三路构建完成后，合并并校验更新描述，再公开完整 Release。失败草稿不会成为更新源。
+- [更新源](update-source.json) 以 `topdust/nexus-north-releases`（Gitee）为主、`Chen-ET/nexus-north-releases`（GitHub）为备用；客户端不包含任何发布令牌。
+- Run workflow 默认生成递增版本；三路构建完成后先公开完整 GitHub 备用 Release，再由 `mirror_gitee` 同步并回读校验全部附件，最后标记 Gitee 正式版本。失败/未完成的 Gitee 版本不进入主更新源。
+- Gitee 检查或下载失败时尝试 GitHub；下载回退前锁定版本号、文件大小与 SHA-512，一致才继续。
 - Artifacts 使用 `upload-artifact@v7` 单文件上传，直接下载 EXE/DMG，不再额外套 ZIP。
 - 所有平台只在用户点击“下载更新”后传输安装包；检查时默认选中“稍后”，关闭提示不下载。
-- Windows 确认后下载 EXE，完成后再确认安装。Mac 内测版本确认后下载对应架构 DMG，校验通过后提示打开，由用户按系统提示替换应用。
+- Windows 确认后下载 EXE，完成后直接弹出“更新下载完成，是否立即安装？”，提供稍后/立即安装；无需另点设置菜单。Mac 内测版本确认后下载对应架构 DMG，校验通过后提示打开，由用户按系统提示替换应用。
+- Windows 安装器只精确检测安装目录下的客户端 EXE，避免同目录安装器或提权助手引起“仅剩安装进程仍要求关闭”的误报。
 - 正式签名 Mac 保留原生更新安装路径，同样需要用户确认下载与安装。
 - 启动后及每四小时后台检查只提醒，不下载安装包。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
-需要先创建公开下载仓库并在源码仓库添加 `RELEASES_TOKEN` Secret，再通过 IDEA 推送本次配置和运行工作流。当前会话没有执行远端工作流修改、仓库创建或公开发布。一次性设置、旧版本启用方法见 [客户端更新说明](docs/client-updates.md)。
+在源码仓库保留 `RELEASES_TOKEN`，新增具有 Gitee 下载仓库发布权限的 `GITEE_TOKEN` Secret，再推送配置并运行工作流。Gitee 仓库已公开且初始化；当前会话仅完成本地实现与模拟验证，未设置远端 Secret、推送代码或公开发布。一次性设置、旧客户端迁移方法见 [客户端更新说明](docs/client-updates.md)。
 
 ## 验证与打包
 

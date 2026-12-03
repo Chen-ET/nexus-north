@@ -1,4 +1,9 @@
 {
+  "primary": {
+    "provider": "gitee",
+    "repository": "topdust/nexus-north-releases",
+    "releasePage": "https://gitee.com/topdust/nexus-north-releases/releases"
+  },
   "repository": "Chen-ET/nexus-north-releases",
   "feedUrl": "https://github.com/Chen-ET/nexus-north-releases/releases/latest/download/",
   "releasePage": "https://github.com/Chen-ET/nexus-north-releases/releases/latest"

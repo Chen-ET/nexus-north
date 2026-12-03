@@ -1,5 +1,8 @@
 import { app, BrowserWindow, WebContentsView, screen, Menu, Tray, nativeImage, dialog, shell, session, net, Notification, protocol, ipcMain } from 'electron'
-import { autoUpdater } from 'electron-updater'
+import { autoUpdater, type UpdateInfo } from 'electron-updater'
+import { GiteeProvider } from './gitee-provider'
+import { downloadWithFallback } from './update-failover'
+import { confirmUpdateInstall } from './update-install'
 import { readPreferences, writePreferences, restoreBounds, closeAction, type Preferences } from './preferences'
 import { RotatingLogger } from './logger'
 import { connectionProblem, statusPage } from './connection'
@@ -40,6 +43,7 @@ let failedUrl = ''
 let lastVersion = ''
 let versionTimer: NodeJS.Timeout | undefined
 let updateReady = false
+let installPromptBusy = false
 let updateBusy = false
 let updateDownloading = false
 let updatePercent = 0
@@ -465,14 +469,24 @@ async function openDownloadedDmg(): Promise<void> {
     if (error) await dialog.showMessageBox({ type: 'warning', message: '无法打开 DMG 安装包', detail: error })
   } finally { dmgPromptBusy = false }
 }
-async function fetchMacDmg(asset: DmgAsset, manual: boolean): Promise<void> {
+async function fetchMacDmg(asset: DmgAsset, manual: boolean, expected?: UpdateInfo): Promise<void> {
   updateDownloading = true; updatePercent = 0
   dmgAbort = new AbortController()
   try {
-    const file = await downloadDmg(asset, path.join(app.getPath('userData'), 'updates', 'mac-dmg'), {
-      fetcher: (url, options) => net.fetch(url, options), signal: dmgAbort.signal,
+    let file = ''
+    const signal = dmgAbort.signal
+    const download = async () => { file = await downloadDmg(asset, path.join(app.getPath('userData'), 'updates', 'mac-dmg'), {
+      fetcher: (url, options) => net.fetch(url, options), signal,
       onProgress: percent => { updatePercent = percent }
-    })
+    }) }
+    if (expected && activeUpdateSource === 'gitee') await downloadWithFallback({ expected, primary: download,
+      backup: async () => {
+        if (quitting || signal.aborted) throw new Error('下载已取消')
+        const info = await backupPayload()
+        const arch = process.arch === 'arm64' || app.runningUnderARM64Translation ? 'arm64' : 'x64'
+        return { info, download: async () => { asset = selectDmg(info, arch, config.shellUpdateUrl); await download() } }
+      }, onFallback: error => log(`Gitee DMG 下载失败，尝试 GitHub 备用源: ${String(error)}`)
+    }); else await download()
     dmgReady = { asset, file }; updateReady = true; updateDownloading = false; dmgAbort = undefined
     if (quitting) return
     log(`Mac DMG 更新已完成完整性校验，版本 ${asset.version}`)
@@ -500,6 +514,39 @@ function announceAvailableUpdate(version: string): void {
   notice.on('close', () => { if (updateNotice === notice) updateNotice = undefined })
   notice.show()
 }
+let activeUpdateSource: 'gitee' | 'github' | 'custom' = 'custom'
+function configureUpdateSource(backup = false): void {
+  const source = JSON.parse(readFileSync(path.join(app.getAppPath(), 'update-source.json'), 'utf8')) as { primary?: { provider: string; repository: string }; feedUrl: string }
+  if (!backup && config.shellUpdateUrl === source.feedUrl && source.primary?.provider === 'gitee') {
+    activeUpdateSource = 'gitee'
+    autoUpdater.setFeedURL({ provider: 'custom', updateProvider: GiteeProvider, repository: source.primary.repository } as Parameters<typeof autoUpdater.setFeedURL>[0])
+  } else {
+    activeUpdateSource = config.shellUpdateUrl === source.feedUrl ? 'github' : 'custom'
+    autoUpdater.setFeedURL({ provider: 'generic', url: config.shellUpdateUrl })
+  }
+}
+async function checkUpdateSources() {
+  configureUpdateSource()
+  try { return await autoUpdater.checkForUpdates() } catch (error) {
+    if (activeUpdateSource !== 'gitee') throw error
+    log(`Gitee 检查不可用，尝试 GitHub 备用源: ${String(error)}`)
+    configureUpdateSource(true)
+    return autoUpdater.checkForUpdates()
+  }
+}
+async function backupPayload(): Promise<UpdateInfo> {
+  configureUpdateSource(true)
+  const checked = await autoUpdater.checkForUpdates()
+  if (!checked?.isUpdateAvailable) throw new Error('GitHub 备用源没有对应更新')
+  return checked.updateInfo
+}
+async function downloadClientUpdate(expected: UpdateInfo): Promise<void> {
+  const canFallback = activeUpdateSource === 'gitee'
+  await downloadWithFallback({ expected, primary: () => autoUpdater.downloadUpdate(),
+    backup: canFallback ? async () => ({ info: await backupPayload(), download: () => autoUpdater.downloadUpdate() }) : undefined,
+    onFallback: error => { log(`Gitee 下载失败，校验并尝试 GitHub 备用源: ${String(error)}`); updateDownloading = true }
+  })
+}
 async function checkShellUpdate(manual = false): Promise<void> {
   if (!app.isPackaged || !config.shellUpdateUrl) {
     if (manual) await dialog.showMessageBox({ message: '客户端更新尚未启用。', detail: '请使用已配置更新源的安装版；开发模式不执行安装包更新。' })
@@ -512,7 +559,7 @@ async function checkShellUpdate(manual = false): Promise<void> {
   }
   updateBusy = true
   try {
-    const result = await autoUpdater.checkForUpdates()
+    const result = await checkUpdateSources()
     if (!result?.isUpdateAvailable) {
       updateAvailableVersion = ''; updateNotice?.close(); refreshTrayMenu()
       if (manual) await dialog.showMessageBox({ message: '当前客户端已是最新版本。', detail: `当前版本：${app.getVersion()}` })
@@ -534,14 +581,14 @@ async function checkShellUpdate(manual = false): Promise<void> {
         if (process.platform === 'darwin') {
           const arch = process.arch === 'arm64' || app.runningUnderARM64Translation ? 'arm64' : 'x64'
           const asset = selectDmg(result.updateInfo, arch, config.shellUpdateUrl)
-          void fetchMacDmg(asset, true)
+          void fetchMacDmg(asset, true, result.updateInfo)
         } else {
           void shell.openExternal(downloadPage(config.shellUpdateUrl))
         }
         return
       }
       updateDownloading = true; updatePercent = 0
-      void autoUpdater.downloadUpdate().catch(error => { updateDownloading = false; log(`下载客户端更新失败: ${String(error)}`) })
+      void downloadClientUpdate(result.updateInfo).catch(error => { updateDownloading = false; log(`下载客户端更新失败: ${String(error)}`); void dialog.showMessageBox({ type: 'warning', message: '更新下载失败', detail: '主源和备用源未能提供相同的完整安装包，请稍后重新检查更新。' }) })
     })
     if (!manual) announceAvailableUpdate(result.updateInfo.version)
   } catch (error) {
@@ -552,15 +599,18 @@ async function checkShellUpdate(manual = false): Promise<void> {
 function setupUpdater(): void {
   if (!app.isPackaged || !config.shellUpdateUrl) return
   try { installedMacSigned = JSON.parse(readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8')).nexusMacSigned === true } catch { installedMacSigned = false }
-  autoUpdater.setFeedURL({ provider: 'generic', url: config.shellUpdateUrl })
+  configureUpdateSource()
+  autoUpdater.disableDifferentialDownload = true
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
   autoUpdater.on('update-available', info => { updateAvailableVersion = info.version; refreshTrayMenu() })
   autoUpdater.on('download-progress', progress => { updatePercent = progress.percent })
-  autoUpdater.on('error', error => { updateDownloading = false; log(`客户端更新错误: ${error.message}`) })
+  autoUpdater.on('error', error => { log(`客户端更新错误: ${error.message}`) })
   autoUpdater.on('update-downloaded', () => {
     updateDownloading = false; updateReady = true; updatePercent = 100
-    void dialog.showMessageBox(mainWindow!, { message: '客户端更新已下载。', detail: '请先保存工作，再通过标题栏“设置”或托盘菜单中的“安装已下载的更新”重启安装。' })
+    refreshTrayMenu()
+    showMain()
+    void installShellUpdate().catch(error => log(`安装确认失败: ${String(error)}`))
   })
   void checkShellUpdate()
   shellTimer = setInterval(() => void checkShellUpdate(), 4 * 60 * 60 * 1000)
@@ -569,8 +619,15 @@ function setupUpdater(): void {
 async function installShellUpdate(): Promise<void> {
   if (dmgReady) { await openDownloadedDmg(); return }
   if (!updateReady) { await dialog.showMessageBox({ message: '当前没有已下载的更新。' }); return }
-  const result = await dialog.showMessageBox({ message: '保存工作并重启安装更新？', buttons: ['取消', '重启安装'], defaultId: 0, cancelId: 0 })
-  if (result.response === 1) { quitting = true; autoUpdater.quitAndInstall() }
+  if (installPromptBusy || quitting) return
+  installPromptBusy = true
+  try {
+    await confirmUpdateInstall({ appName: BRAND.name,
+      ask: options => mainWindow && !mainWindow.isDestroyed() ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options),
+      isQuitting: () => quitting,
+      install: () => { quitting = true; autoUpdater.quitAndInstall() }
+    })
+  } finally { installPromptBusy = false }
 }
 function makeTray(): void {
   const icon = nativeImage.createFromPath(path.join(app.getAppPath(), process.platform === 'darwin' ? BRAND.macTrayIcon : BRAND.trayIcon))
