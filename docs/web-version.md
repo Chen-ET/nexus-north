@@ -100,7 +100,7 @@ printf '{"version":"%s"}\n' "$VERSION" > dist/desktop-version.json
 ```json
 {
   "webVersionUrl": "https://yibei.yibeishipinkeji.xyz:30443/desktop-version.json",
-  "webVersionIntervalSeconds": 300
+  "webVersionIntervalSeconds": 60
 }
 ```
 

@@ -28,16 +28,17 @@ export async function verifyDmg(file: string, asset: DmgAsset): Promise<boolean>
     return timingSafeEqual(hash.digest(), Buffer.from(asset.sha512, 'base64'))
   } catch { return false }
 }
+export interface DmgDownloadProgress { transferred: number; total: number; bytesPerSecond: number }
 export async function downloadDmg(asset: DmgAsset, directory: string, options: {
   fetcher?: (url: string, init?: RequestInit) => Promise<Response>
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number, stats?: DmgDownloadProgress) => void
   signal?: AbortSignal
 } = {}): Promise<string> {
   const cache = path.resolve(directory)
   if (path.basename(asset.filename) !== asset.filename || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.dmg$/.test(asset.filename)) throw new Error('无效的 DMG 缓存路径')
   await mkdir(cache, { recursive: true })
   const destination = path.join(cache, asset.filename)
-  if (await verifyDmg(destination, asset)) { options.onProgress?.(100); return destination }
+  if (await verifyDmg(destination, asset)) { options.onProgress?.(100, { transferred: asset.size, total: asset.size, bytesPerSecond: 0 }); return destination }
   const temporary = `${destination}.part-${randomUUID()}`
   const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(10 * 60 * 1000)]) : AbortSignal.timeout(10 * 60 * 1000)
   let handle: Awaited<ReturnType<typeof open>> | undefined
@@ -49,8 +50,9 @@ export async function downloadDmg(asset: DmgAsset, directory: string, options: {
     handle = await open(temporary, 'wx', 0o600)
     reader = response.body.getReader()
     const hash = createHash('sha512')
+    const started = Date.now()
     let received = 0
-    options.onProgress?.(0)
+    options.onProgress?.(0, { transferred: 0, total: asset.size, bytesPerSecond: 0 })
     for (;;) {
       signal.throwIfAborted()
       const { value, done } = await reader.read()
@@ -64,13 +66,14 @@ export async function downloadDmg(asset: DmgAsset, directory: string, options: {
         if (!result.bytesWritten) throw new Error('DMG 缓存写入失败')
         offset += result.bytesWritten
       }
-      options.onProgress?.(Math.min(99, received / asset.size * 100))
+      const seconds = Math.max(0.001, (Date.now() - started) / 1000)
+      options.onProgress?.(Math.min(99, received / asset.size * 100), { transferred: received, total: asset.size, bytesPerSecond: received / seconds })
     }
     if (received !== asset.size) throw new Error('DMG 文件长度与更新描述不一致')
     if (!timingSafeEqual(hash.digest(), Buffer.from(asset.sha512, 'base64'))) throw new Error('DMG 文件完整性校验失败')
     await handle.close(); handle = undefined
     await rename(temporary, destination)
-    options.onProgress?.(100)
+    options.onProgress?.(100, { transferred: asset.size, total: asset.size, bytesPerSecond: 0 })
     return destination
   } finally {
     await reader?.cancel().catch(() => {})

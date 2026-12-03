@@ -67,7 +67,7 @@ docs/            架构与运维说明
 | `authOrigins` | 仅用于 App 内授权导航的 HTTPS 来源，默认包含 `https://login.dingtalk.com`，不会获得业务站点的通知或设备权限 |
 | `closeToTray` | 首次关闭对话框的默认建议（true 为驻留托盘）；用户记住的选择优先，通过托盘可修改 |
 | `webVersionUrl` | 可选，与主站同源的 HTTPS 版本信息地址，留空禁用 |
-| `webVersionIntervalSeconds` | Web 版本检测间隔，默认 300 秒，最小 60 秒 |
+| `webVersionIntervalSeconds` | Web 版本检测间隔，默认 300 秒，当前配置 60 秒，最小 60 秒 |
 | `shellUpdateUrl` | 可选，外壳安装包与更新元数据的 HTTPS 目录，留空禁用 |
 
 可信来源按完整 origin 匹配，不使用域名后缀或字符串前缀。外部 HTTP/HTTPS 链接经原生确认后使用系统浏览器打开；其他协议默认拒绝。钉钉登录会在当前 App 窗口进入授权页，再返回工作台的 `/social-login` 完成现有 Web 登录流程，沿用同一个持久化会话。其他授权平台的 HTTPS 来源应加入 `authOrigins`，并验证平台的内嵌浏览器政策。
@@ -121,9 +121,10 @@ docs/            架构与运维说明
 业务页面继续随 Web 发布更新。Windows 与 macOS 安装包统一由 GitHub Actions 构建并发布到 GitHub，下载地址统一使用 `ghfast.top` 镜像前缀。
 
 - **统一构建**：GitHub Actions 构建 Windows x64 与 macOS arm64，全部成功后才发布同一个 GitHub Release。macOS Intel 构建已移除以节省额度。
+- **直接下载与实时进度**：更新中心点击“检查并下载更新”后立即开始下载，独立进度窗口显示进度条、百分比、速度、预计剩余和已下载大小；完成后原位切换为“稍后 / 立即更新”。
 - **统一应用内弹窗**：关闭确认、外部链接、权限、下载、Web 版本、客户端更新、Mac 更新和安装确认均使用深色玻璃弹窗，自绘标题栏、应用图标、类型图标、按钮和“记住选择”，长内容自动增高并在上限内滚动。
 - **业务可用性**：首页“综合工作台”方块每 30 秒用工作台网络会话探测真实业务地址，显示在线延迟、较慢、需登录、服务异常或无法连接；进入工作台后停止轮询。
-- **多源更新中心**：点击“检查客户端更新”打开独立窗口，实时探测 `ghfast.top`、`gh.inkchills.cn`、`github.tbap.top`、`github.ikgy.top`、`gh.sixyin.com`、`gh.dpik.top` 和 GitHub 官方直连（固定最后）。源列表按每页 4 个分页；支持自动选延迟最低源或手动指定，选择结果持久化，并同时作用于清单与安装包下载。
+- **多源更新中心**：点击“检查客户端更新”打开独立窗口，立即显示版本、平台和源列表，各源探测完成后逐行刷新延迟与版本，全部完成后确定自动推荐。支持 `ghfast.top`、`gh.inkchills.cn`、`github.tbap.top`、`github.ikgy.top`、`gh.sixyin.com`、`gh.dpik.top` 和 GitHub 官方直连（固定最后），每页 4 个；自动/手动选择持久化，并同时作用于清单与安装包下载。
 - Gitee 不参与构建、版本或自动更新；客户端不包含任何发布令牌。
 - 构建缓存：`setup-node` 复用 npm 下载缓存，`actions/cache` 按 `package-lock.json` 缓存 Electron 与 electron-builder 二进制，`npm ci` 使用 `--prefer-offline`。
 - Artifacts 使用 `upload-artifact@v7` 单文件上传，直接下载 EXE/DMG，不再额外套 ZIP。
@@ -133,7 +134,7 @@ docs/            架构与运维说明
 - 正式签名 Mac 保留原生更新安装路径，同样需要用户确认下载与安装。
 - 启动后及每四小时后台检查只提醒，不下载安装包。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
-GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.28，但该版本由旧代码构建，不含更新中心。包含多源更新中心的 v0.2.29 已在本地完整构建；GitHub Actions 当前受账户账单限制，需修复账单后运行工作流，或按 [手工发布说明](release/README-0.2.29.md) 上传 Release。
+GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.43。包含直接下载、进度窗口和多源更新中心的 v0.2.44 已在本地完整构建；运行 GitHub Actions，或按 [0.2.44 手工发布说明](release/README-0.2.44.md) 上传 Release 后即可自动更新。
 
 ## 验证与打包
 

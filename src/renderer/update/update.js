@@ -10,9 +10,12 @@ const pageLabel = document.querySelector('#page-label')
 const prevPage = document.querySelector('#prev-page')
 const nextPage = document.querySelector('#next-page')
 const PAGE_SIZE = 4
-let state = { mode: 'auto', selectedId: '', recommendedId: '', probes: [], page: 0 }
+let state = { probeId: '', mode: 'auto', selectedId: '', recommendedId: '', probes: [], page: 0, probing: false, received: 0, total: 0 }
+let bufferedProbes = []
+let bufferedComplete = null
 
-function latencyClass(ms, ok) {
+function latencyClass(ms, ok, pending) {
+  if (pending) return 'pending'
   if (!ok) return 'bad'
   if (ms < 500) return ''
   if (ms < 1200) return 'medium'
@@ -38,11 +41,19 @@ function updateSelection() {
   }
   const selectedSource = state.mode === 'auto' ? state.recommendedId : state.selectedId
   const selected = state.probes.find(probe => probe.id === selectedSource)
-  runButton.disabled = !selected?.ok
+  runButton.disabled = state.probing || !selected?.ok
   prevPage.disabled = state.page <= 0
   nextPage.disabled = state.page >= pageCount() - 1
   pageLabel.textContent = `${state.page + 1} / ${pageCount()}`
   pager.hidden = pageCount() <= 1
+}
+
+function resultText(probe) {
+  if (probe.pending) return { latency: '探测中…', detail: '等待响应' }
+  return {
+    latency: probe.ok ? `${probe.latencyMs} ms` : '不可用',
+    detail: probe.ok ? `版本 ${probe.version}` : (probe.error || '连接失败')
+  }
 }
 
 function renderPage() {
@@ -79,18 +90,30 @@ function renderPage() {
     main.append(name, meta)
     const result = document.createElement('span')
     result.className = 'source-result'
+    const text = resultText(probe)
     const latency = document.createElement('span')
-    latency.className = `latency ${latencyClass(probe.latencyMs, probe.ok)}`
-    latency.textContent = probe.ok ? `${probe.latencyMs} ms` : '不可用'
+    latency.className = `latency ${latencyClass(probe.latencyMs, probe.ok, probe.pending)}`
+    latency.textContent = text.latency
     const detail = document.createElement('small')
     detail.className = 'version'
-    detail.textContent = probe.ok ? `版本 ${probe.version}` : (probe.error || '连接失败')
+    detail.textContent = text.detail
     result.append(latency, detail)
     label.append(input, radio, main, result)
     row.appendChild(label)
     list.appendChild(row)
   }
   updateSelection()
+}
+
+function updateRow(id) {
+  const probe = state.probes.find(item => item.id === id)
+  const row = [...list.querySelectorAll('.source-row')].find(item => item.dataset.id === id)
+  if (!probe || !row) return
+  const text = resultText(probe)
+  const latency = row.querySelector('.latency')
+  const detail = row.querySelector('.version')
+  if (latency) { latency.className = `latency ${latencyClass(probe.latencyMs, probe.ok, probe.pending)}`; latency.textContent = text.latency }
+  if (detail) detail.textContent = text.detail
 }
 
 function choose(mode, id) {
@@ -101,46 +124,79 @@ function choose(mode, id) {
   renderPage()
 }
 
-function render(data) {
-  state = {
-    mode: data.mode === 'manual' ? 'manual' : 'auto',
-    selectedId: data.selectedId || data.recommendedId || '',
-    recommendedId: data.recommendedId || '',
-    probes: data.probes || [],
-    page: 0
+function updateHint() {
+  if (state.probing) {
+    hint.textContent = `正在探测更新源，已完成 ${state.received} / ${state.total}…`
+    hint.classList.remove('error')
+    return
   }
-  document.querySelector('#current-version').textContent = data.currentVersion || '—'
-  document.querySelector('#platform').textContent = data.platform === 'darwin' ? 'macOS' : 'WINDOWS X64'
-  const selectedId = state.mode === 'auto' ? state.recommendedId : state.selectedId
-  state.page = pageOf(selectedId)
-  renderPage()
   if (!state.recommendedId) {
     hint.textContent = '所有更新源均不可用，请检查网络后重新探测。'
     hint.classList.add('error')
-  } else {
-    const recommended = state.probes.find(probe => probe.id === state.recommendedId)
-    hint.textContent = state.mode === 'auto'
-      ? `已自动选择延迟最低的 ${recommended.label}。`
-      : '已锁定手动选择的更新源。'
-    hint.classList.remove('error')
+    return
+  }
+  const recommended = state.probes.find(probe => probe.id === state.recommendedId)
+  hint.textContent = state.mode === 'auto'
+    ? `已自动选择延迟最低的 ${recommended.label}。`
+    : '已锁定手动选择的更新源。'
+  hint.classList.remove('error')
+}
+
+function applyProbe(probe) {
+  const index = state.probes.findIndex(item => item.id === probe.id)
+  if (index < 0) return
+  state.probes[index] = { ...probe, pending: false }
+  state.received = state.probes.filter(item => !item.pending).length
+  updateRow(probe.id)
+  updateHint()
+}
+
+function finishProbe(result) {
+  state.probing = false
+  state.recommendedId = result.recommendedId || ''
+  if (state.mode === 'auto' && state.recommendedId) state.selectedId = state.recommendedId
+  refreshButton.disabled = false
+  renderPage()
+  updateHint()
+}
+
+function startProbe(data) {
+  state = {
+    probeId: data.probeId, mode: data.mode === 'manual' ? 'manual' : 'auto',
+    selectedId: data.selectedId || '', recommendedId: '',
+    probes: (data.sources || []).map(source => ({ ...source, pending: true, ok: false })),
+    page: 0, probing: true, received: 0, total: (data.sources || []).length
+  }
+  document.querySelector('#current-version').textContent = data.currentVersion || '—'
+  document.querySelector('#platform').textContent = data.platform === 'darwin' ? 'macOS' : 'WINDOWS X64'
+  renderPage()
+  updateHint()
+  const pending = bufferedProbes.filter(item => item.probeId === state.probeId)
+  bufferedProbes = []
+  for (const item of pending) applyProbe(item.probe)
+  if (bufferedComplete?.probeId === state.probeId) {
+    const completed = bufferedComplete
+    bufferedComplete = null
+    finishProbe(completed)
   }
 }
 
 async function probe() {
   refreshButton.disabled = true
   runButton.disabled = true
-  hint.textContent = '正在探测更新源，请稍候…'
+  state.probing = true
+  state.received = 0
+  hint.textContent = '正在读取更新源…'
   hint.classList.remove('error')
   try {
     const data = await api.probe()
-    if (data) render(data)
-    else hint.textContent = '无法读取更新源状态。'
+    if (data) startProbe(data)
+    else { hint.textContent = '无法读取更新源状态。'; refreshButton.disabled = false }
   } catch (error) {
+    state.probing = false
+    refreshButton.disabled = false
     hint.textContent = `探测失败：${String(error).slice(0, 120)}`
     hint.classList.add('error')
-  } finally {
-    refreshButton.disabled = false
-    updateSelection()
   }
 }
 
@@ -160,4 +216,12 @@ runButton.addEventListener('click', async () => {
 })
 refreshButton.addEventListener('click', probe)
 document.querySelector('#close').addEventListener('click', () => { void api.close() })
+api.onProbe(payload => {
+  if (!state.probeId || payload.probeId !== state.probeId) bufferedProbes.push(payload)
+  else applyProbe(payload.probe)
+})
+api.onProbeComplete(payload => {
+  if (!state.probeId || payload.probeId !== state.probeId) bufferedComplete = payload
+  else finishProbe(payload)
+})
 probe()

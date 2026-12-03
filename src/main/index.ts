@@ -3,6 +3,7 @@ import { autoUpdater } from 'electron-updater'
 import { confirmUpdateInstall } from './update-install'
 import { buildUpdateSources, fastestSource, parseUpdateVersion, type UpdateSourceDefinition, type UpdateSourceProbe } from './update-sources'
 import { MirrorProvider } from './mirror-provider'
+import { UpdateProgressWindow } from './update-progress'
 import { showAppDialog } from './app-dialog'
 import { readPreferences, writePreferences, restoreBounds, closeAction, type Preferences } from './preferences'
 import { RotatingLogger } from './logger'
@@ -50,6 +51,8 @@ let updateReady = false
 let installPromptBusy = false
 let updateBusy = false
 let manualUpdateCheckPending = false
+let pendingManualSourceId: string | undefined
+let pendingManualDownload = false
 let updateDownloading = false
 let updatePercent = 0
 let installedMacSigned = false
@@ -61,6 +64,7 @@ let updateAvailableVersion = ''
 let lastUpdateNoticeVersion = ''
 let updateCenterWindow: BrowserWindow | undefined
 let selectedUpdateSource: UpdateSourceDefinition | undefined
+let updateProgress: UpdateProgressWindow | undefined
 let probeCache: { at: number; probes: UpdateSourceProbe[] } | undefined
 let updateNotice: Notification | undefined
 let webCheckBusy = false
@@ -513,7 +517,7 @@ async function checkWebVersion(manual = false): Promise<void> {
     if (manual) await showAppDialog({ type: 'warning', title: 'Web 版本检测', message: '无法检测 Web 更新', detail: String(error) }, mainWindow)
   } finally { webCheckBusy = false }
 }
-async function openDownloadedDmg(): Promise<void> {
+async function openDownloadedDmg(confirm = true): Promise<void> {
   if (!dmgReady || quitting || dmgPromptBusy) return
   dmgPromptBusy = true
   try {
@@ -523,13 +527,15 @@ async function openDownloadedDmg(): Promise<void> {
       await showAppDialog({ type: 'warning', title: 'Mac 更新安装包', message: '安装包已丢失或校验失败，请重新检查更新下载。' }, mainWindow)
       return
     }
-    const answer = await showAppDialog({
-      title: 'Mac 更新已下载',
-      message: `Mac 更新 ${ready.asset.version} 已下载`,
-      detail: '文件完整性校验已通过。打开 DMG 后，请保存工作并退出旧客户端，再将新版应用拖入 Applications。macOS 仍会按系统规则检查应用。',
-      buttons: ['稍后', '打开 DMG 安装包'], defaultId: 0, cancelId: 0
-    }, mainWindow)
-    if (answer.response !== 1 || quitting) return
+    if (confirm) {
+      const answer = await showAppDialog({
+        title: 'Mac 更新已下载',
+        message: `Mac 更新 ${ready.asset.version} 已下载`,
+        detail: '文件完整性校验已通过。打开 DMG 后，请保存工作并退出旧客户端，再将新版应用拖入 Applications。macOS 仍会按系统规则检查应用。',
+        buttons: ['稍后', '打开 DMG 安装包'], defaultId: 0, cancelId: 0
+      }, mainWindow)
+      if (answer.response !== 1 || quitting) return
+    }
     if (!await verifyDmg(ready.file, ready.asset)) {
       dmgReady = undefined; updateReady = false
       await showAppDialog({ type: 'warning', title: 'Mac 更新安装包', message: '安装包发生变化，请重新下载。' }, mainWindow)
@@ -539,18 +545,29 @@ async function openDownloadedDmg(): Promise<void> {
     if (error) await showAppDialog({ type: 'warning', title: 'Mac 更新安装包', message: '无法打开 DMG 安装包', detail: error }, mainWindow)
   } finally { dmgPromptBusy = false }
 }
-async function fetchMacDmg(asset: DmgAsset, manual: boolean): Promise<void> {
+async function fetchMacDmg(asset: DmgAsset, manual: boolean, useProgress = false): Promise<void> {
   updateDownloading = true; updatePercent = 0
   dmgAbort = new AbortController()
   try {
     const file = await downloadDmg(asset, path.join(app.getPath('userData'), 'updates', 'mac-dmg'), {
       fetcher: (url, options) => net.fetch(url, options), signal: dmgAbort.signal,
-      onProgress: percent => { updatePercent = percent }
+      onProgress: (percent, stats) => {
+        updatePercent = percent
+        if (!useProgress) return
+        const bytesPerSecond = stats?.bytesPerSecond || 0
+        const remaining = bytesPerSecond > 0 && stats ? (stats.total - stats.transferred) / bytesPerSecond : 0
+        updateProgress?.update({
+          phase: percent >= 100 ? 'ready' : 'downloading', percent, transferred: stats?.transferred || 0,
+          total: stats?.total || asset.size, bytesPerSecond, etaSeconds: remaining,
+          message: percent >= 100 ? 'DMG 已下载并校验完成。' : '正在下载 DMG 安装包，完成后可直接打开。'
+        })
+      }
     })
     dmgReady = { asset, file }; updateReady = true; updateDownloading = false; dmgAbort = undefined
     if (quitting) return
     log(`Mac DMG 更新已完成完整性校验，版本 ${asset.version}`)
-    if (mainWindow?.isVisible() && mainWindow.isFocused()) await openDownloadedDmg()
+    if (useProgress && updateProgress?.isOpen) updateProgress.ready(asset.version, '打开 DMG')
+    else if (mainWindow?.isVisible() && mainWindow.isFocused()) await openDownloadedDmg()
     else if (Notification.isSupported()) {
       dmgNotice = new Notification({ title: BRAND.name, body: `版本 ${asset.version} 的 DMG 已下载，点击确认打开安装包。`, icon: path.join(app.getAppPath(), BRAND.icon) })
       dmgNotice.on('click', () => { showMain(); void openDownloadedDmg().catch(error => log(String(error))) })
@@ -559,7 +576,8 @@ async function fetchMacDmg(asset: DmgAsset, manual: boolean): Promise<void> {
     }
   } catch (error) {
     log(`下载 Mac DMG 更新失败: ${String(error)}`)
-    if (manual && !quitting) await showAppDialog({ type: 'warning', title: 'Mac 更新安装包', message: 'Mac 更新安装包下载失败', detail: '请检查网络并重试。校验失败的临时文件不会用于安装。' }, mainWindow)
+    if (useProgress) updateProgress?.fail('DMG 下载失败，请检查网络后重新检查更新。')
+    else if (manual && !quitting) await showAppDialog({ type: 'warning', title: 'Mac 更新安装包', message: 'Mac 更新安装包下载失败', detail: '请检查网络并重试。校验失败的临时文件不会用于安装。' }, mainWindow)
   } finally { updateDownloading = false; dmgAbort = undefined }
 }
 function announceAvailableUpdate(version: string): void {
@@ -607,8 +625,18 @@ async function probeSource(source: UpdateSourceDefinition): Promise<UpdateSource
   }
 }
 async function probeUpdateSources(force = false): Promise<UpdateSourceProbe[]> {
-  if (!force && probeCache && Date.now() - probeCache.at < 30000) return probeCache.probes
-  const probes = await Promise.all(updateSources().map(probeSource))
+  return probeUpdateSourcesStreaming(undefined, force)
+}
+async function probeUpdateSourcesStreaming(onResult?: (probe: UpdateSourceProbe) => void, force = false): Promise<UpdateSourceProbe[]> {
+  if (!force && probeCache && Date.now() - probeCache.at < 30000) {
+    for (const probe of probeCache.probes) onResult?.(probe)
+    return probeCache.probes
+  }
+  const probes = await Promise.all(updateSources().map(async source => {
+    const probe = await probeSource(source)
+    onResult?.(probe)
+    return probe
+  }))
   probeCache = { at: Date.now(), probes }
   return probes
 }
@@ -621,7 +649,7 @@ async function chooseUpdateSource(preferredId?: string): Promise<UpdateSourceDef
   const fastest = fastestSource(probes)
   return sources.find(source => source.id === fastest?.id) || sources[0]
 }
-async function checkShellUpdate(manual = false, sourceId?: string): Promise<void> {
+async function checkShellUpdate(manual = false, sourceId?: string, downloadImmediately = false): Promise<void> {
   if (!app.isPackaged || !config.shellUpdateUrl) {
     if (manual) await showAppDialog({ title: '客户端更新', message: '客户端更新尚未启用。', detail: '请使用已配置更新源的安装版；开发模式不执行安装包更新。' }, mainWindow)
     return
@@ -630,6 +658,8 @@ async function checkShellUpdate(manual = false, sourceId?: string): Promise<void
   if (updateBusy || updateDownloading) {
     if (manual && updateBusy && !updateDownloading) {
       manualUpdateCheckPending = true
+      pendingManualSourceId = sourceId
+      pendingManualDownload = downloadImmediately
       return
     }
     if (manual) await showAppDialog({ title: '客户端更新', message: `正在下载客户端更新（${Math.floor(updatePercent)}%）` }, mainWindow)
@@ -648,30 +678,39 @@ async function checkShellUpdate(manual = false, sourceId?: string): Promise<void
     updateAvailableVersion = result.updateInfo.version
     refreshTrayMenu()
     const signed = (result.updateInfo as typeof result.updateInfo & { macSigned?: boolean }).macSigned === true
-    await downloadAfterConfirmation(manual, async () => {
-      const answer = await showAppDialog({
-        type: 'question', title: '发现客户端更新',
-        message: `发现新版本 ${result.updateInfo.version}，是否下载更新？`,
-        detail: `当前版本：${app.getVersion()}。选择“稍后”不会下载。下载完成后仍由你确认安装。`,
-        buttons: ['稍后', '下载更新'], defaultId: 0, cancelId: 0
-      }, mainWindow)
-      return answer.response === 1
-    }, () => {
+    const version = result.updateInfo.version
+    const startDownload = (): void => {
       updateNotice?.close()
       if (!canDownloadUpdate(process.platform, installedMacSigned, signed)) {
         if (process.platform === 'darwin') {
           const arch = process.arch === 'arm64' || app.runningUnderARM64Translation ? 'arm64' : 'x64'
           const asset = selectDmg(result.updateInfo, arch, config.shellUpdateUrl)
-          void fetchMacDmg(asset, true)
+          updateProgress?.show({ phase: 'preparing', version, percent: 0, transferred: 0, total: asset.size, bytesPerSecond: 0, etaSeconds: 0, message: '正在准备下载 DMG 安装包…', actionLabel: '打开 DMG' })
+          void fetchMacDmg(asset, true, true)
         } else {
           void shell.openExternal(downloadPage(config.shellUpdateUrl))
         }
         return
       }
+      updateProgress?.show({ phase: 'preparing', version, percent: 0, transferred: 0, total: 0, bytesPerSecond: 0, etaSeconds: 0, message: '正在连接更新源并准备下载…', actionLabel: '立即更新' })
       updateDownloading = true; updatePercent = 0
-      void autoUpdater.downloadUpdate().catch(error => { updateDownloading = false; log(`下载客户端更新失败: ${String(error)}`); void showAppDialog({ type: 'warning', title: '客户端更新', message: '更新下载失败', detail: '请检查当前平台的更新源网络，稍后重新检查更新。' }, mainWindow) })
-    })
-    if (!manual) announceAvailableUpdate(result.updateInfo.version)
+      void autoUpdater.downloadUpdate().catch(error => {
+        updateDownloading = false
+        log(`下载客户端更新失败: ${String(error)}`)
+        updateProgress?.fail('下载失败，请检查网络或更换更新源后重试。')
+      })
+    }
+    if (downloadImmediately) startDownload()
+    else await downloadAfterConfirmation(manual, async () => {
+      const answer = await showAppDialog({
+        type: 'question', title: '发现客户端更新',
+        message: `发现新版本 ${version}，是否下载更新？`,
+        detail: `当前版本：${app.getVersion()}。选择“稍后”不会下载，下载完成后可在进度窗口中安装。`,
+        buttons: ['稍后', '下载更新'], defaultId: 0, cancelId: 0
+      }, mainWindow)
+      return answer.response === 1
+    }, startDownload)
+    if (!manual) announceAvailableUpdate(version)
   } catch (error) {
     log(`客户端更新检查失败: ${String(error)}`)
     if (manual) await showAppDialog({ type: 'warning', title: '客户端更新', message: '暂时无法检查客户端更新', detail: `请检查网络或更换更新源。\n当前源：${selectedUpdateSource?.label || config.shellUpdateUrl}\n${String(error).slice(0, 300)}` }, mainWindow)
@@ -679,7 +718,11 @@ async function checkShellUpdate(manual = false, sourceId?: string): Promise<void
     updateBusy = false
     if (manualUpdateCheckPending && !quitting) {
       manualUpdateCheckPending = false
-      setTimeout(() => { void checkShellUpdate(true) }, 150)
+      const source = pendingManualSourceId
+      const direct = pendingManualDownload
+      pendingManualSourceId = undefined
+      pendingManualDownload = false
+      setTimeout(() => { void checkShellUpdate(true, source, direct) }, 150)
     }
   }
 }
@@ -690,14 +733,40 @@ function setupUpdater(): void {
   autoUpdater.disableDifferentialDownload = true
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
+  updateProgress = new UpdateProgressWindow({
+    parent: () => mainWindow,
+    install: () => {
+      if (dmgReady) { void openDownloadedDmg(false); return }
+      if (!updateReady || quitting) return
+      quitting = true
+      autoUpdater.quitAndInstall()
+    },
+    later: () => {}
+  })
   autoUpdater.on('update-available', info => { updateAvailableVersion = info.version; refreshTrayMenu() })
-  autoUpdater.on('download-progress', progress => { updatePercent = progress.percent })
-  autoUpdater.on('error', error => { log(`客户端更新错误: ${error.message}`) })
+  autoUpdater.on('download-progress', progress => {
+    updatePercent = progress.percent
+    const bytesPerSecond = Math.max(0, progress.bytesPerSecond || 0)
+    const remaining = bytesPerSecond > 0 && progress.total > 0 ? (progress.total - progress.transferred) / bytesPerSecond : 0
+    updateProgress?.update({
+      phase: 'downloading', percent: progress.percent, transferred: progress.transferred, total: progress.total,
+      bytesPerSecond, etaSeconds: remaining, message: '更新正在后台下载，完成后可在这里直接安装。'
+    })
+  })
+  autoUpdater.on('error', error => {
+    log(`客户端更新错误: ${error.message}`)
+    if (updateDownloading) updateProgress?.fail('下载失败，请检查网络或更换更新源后重试。')
+  })
   autoUpdater.on('update-downloaded', () => {
     updateDownloading = false; updateReady = true; updatePercent = 100
     refreshTrayMenu()
-    showMain()
-    void installShellUpdate().catch(error => log(`安装确认失败: ${String(error)}`))
+    if (updateProgress?.isOpen) {
+      showMain()
+      updateProgress.ready(updateAvailableVersion, '立即更新')
+    } else {
+      showMain()
+      void installShellUpdate().catch(error => log(`安装确认失败: ${String(error)}`))
+    }
   })
   void checkShellUpdate()
   shellTimer = setInterval(() => void checkShellUpdate(), 4 * 60 * 60 * 1000)
@@ -752,14 +821,26 @@ async function openUpdateCenter(): Promise<void> {
   updateCenterWindow.show()
   updateCenterWindow.focus()
 }
+let probeSequence = 0
 function setupUpdateCenterIpc(): void {
   const fromCenter = (event: Electron.IpcMainInvokeEvent) => Boolean(updateCenterWindow && !updateCenterWindow.isDestroyed() && event.sender === updateCenterWindow.webContents)
   ipcMain.handle('update-center:probe', async event => {
     if (!fromCenter(event)) return null
-    const probes = await probeUpdateSources(true)
+    const contents = event.sender
+    const probeId = ++probeSequence
+    const alive = () => !contents.isDestroyed() && updateCenterWindow?.webContents === contents
+    const sources = updateSources()
+    void probeUpdateSourcesStreaming(probe => {
+      if (alive()) contents.send('update-center:probe-result', { probeId, probe })
+    }, true).then(probes => {
+      if (alive()) contents.send('update-center:probe-complete', { probeId, recommendedId: fastestSource(probes)?.id || '' })
+    }).catch(error => {
+      log(`更新源探测失败: ${String(error)}`)
+      if (alive()) contents.send('update-center:probe-complete', { probeId, recommendedId: '' })
+    })
     return {
-      currentVersion: app.getVersion(), platform: process.platform, probes,
-      recommendedId: fastestSource(probes)?.id,
+      probeId, currentVersion: app.getVersion(), platform: process.platform,
+      sources: sources.map(({ id, label, official, feed }) => ({ id, label, official, feed })),
       mode: preferences.updateSourceMode || 'auto',
       selectedId: preferences.updateSourceId
     }
@@ -774,7 +855,7 @@ function setupUpdateCenterIpc(): void {
     preferences.updateSourceId = source.id
     savePreferences()
     updateCenterWindow?.close()
-    setTimeout(() => { void checkShellUpdate(true, source.id) }, 180)
+    setTimeout(() => { void checkShellUpdate(true, source.id, true) }, 180)
     return true
   })
   ipcMain.handle('update-center:close', event => { if (fromCenter(event)) updateCenterWindow?.close() })
@@ -834,6 +915,13 @@ function registerDesktopProtocol(): void {
       if (!file) return new Response('', { status: 404 })
       const contentType = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8'
       return new Response(readFileSync(path.join(rendererRoot, 'dialog', file)), { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } })
+    }
+    if (local.hostname === 'update-progress') {
+      const files: Record<string, string> = { '/': 'progress.html', '/progress.css': 'progress.css', '/progress.js': 'progress.js' }
+      const file = files[local.pathname] || ''
+      if (!file) return new Response('', { status: 404 })
+      const contentType = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8'
+      return new Response(readFileSync(path.join(rendererRoot, 'update-progress', file)), { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } })
     }
     if (local.hostname === 'update') {
       const files: Record<string, string> = { '/': 'update.html', '/update.css': 'update.css', '/update.js': 'update.js' }
@@ -920,6 +1008,51 @@ async function start(): Promise<void> {
     { role: 'appMenu', label: BRAND.name }, { role: 'editMenu' }, { role: 'windowMenu' }
   ]) : null)
   if (smoke) {
+    if (process.argv.includes('--smoke-update-progress')) {
+      updateProgress = new UpdateProgressWindow({ parent: () => mainWindow, install: () => {}, later: () => {} })
+      updateProgress.show({
+        phase: 'downloading', version: '0.2.29', percent: 42, transferred: 47_500_000, total: 113_150_000,
+        bytesPerSecond: 6_300_000, etaSeconds: 11, message: '更新正在后台下载，完成后可在这里直接安装。', actionLabel: '立即更新'
+      })
+      let progressWindow: BrowserWindow | undefined
+      for (let attempt = 0; attempt < 50 && !progressWindow; attempt++) {
+        progressWindow = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().startsWith('desktop://update-progress/'))
+        if (!progressWindow) await new Promise(resolve => setTimeout(resolve, 100))
+      }
+      if (!progressWindow) throw new Error('更新进度窗口未创建')
+      if (progressWindow.webContents.isLoading()) await new Promise<void>(resolve => progressWindow!.webContents.once('did-stop-loading', () => resolve()))
+      await new Promise(resolve => setTimeout(resolve, 350))
+      const downloading = await progressWindow.webContents.executeJavaScript(`({
+        title: document.querySelector('#title').textContent,
+        percent: document.querySelector('#percent').textContent,
+        speed: document.querySelector('#speed').textContent,
+        eta: document.querySelector('#eta').textContent,
+        width: document.querySelector('#progress-fill').style.width,
+        actions: document.querySelectorAll('#actions button').length,
+        gradient: getComputedStyle(document.body).backgroundImage.includes('linear-gradient')
+      })`)
+      if (process.env.NEXUS_PROGRESS_SCREENSHOT) {
+        const { mkdirSync, writeFileSync } = await import('node:fs')
+        mkdirSync(process.env.NEXUS_PROGRESS_SCREENSHOT, { recursive: true })
+        writeFileSync(path.join(process.env.NEXUS_PROGRESS_SCREENSHOT, 'downloading.png'), (await progressWindow.webContents.capturePage()).toPNG())
+      }
+      updateProgress.ready('0.2.29')
+      await new Promise(resolve => setTimeout(resolve, 250))
+      const ready = await progressWindow.webContents.executeJavaScript(`({
+        title: document.querySelector('#title').textContent,
+        percent: document.querySelector('#percent').textContent,
+        actions: [...document.querySelectorAll('#actions button')].map(button => button.textContent)
+      })`)
+      if (process.env.NEXUS_PROGRESS_SCREENSHOT) {
+        const { writeFileSync } = await import('node:fs')
+        writeFileSync(path.join(process.env.NEXUS_PROGRESS_SCREENSHOT, 'ready.png'), (await progressWindow.webContents.capturePage()).toPNG())
+      }
+      log(`UPDATE_PROGRESS_SMOKE ${JSON.stringify({ downloading, ready })}`)
+      if (downloading.percent !== '42%' || downloading.actions !== 0 || ready.percent !== '100%' || ready.actions.join(',') !== '稍后,立即更新') throw new Error('更新进度窗口状态错误')
+      updateProgress.close()
+      app.quit()
+      return
+    }
     if (process.argv.includes('--smoke-dialog')) {
       const answerPromise = showAppDialog({
         type: 'warning', title: '客户端更新', message: '发现新版本 0.2.29',
@@ -992,6 +1125,15 @@ async function start(): Promise<void> {
       await smokeHome(mainWindow, page(), process.env.NEXUS_HOME_SCREENSHOT_DIR)
       if (process.argv.includes('--smoke-update-center')) {
         await openUpdateCenter()
+        await new Promise(resolve => setTimeout(resolve, 300))
+        const early = await updateCenterWindow!.webContents.executeJavaScript(`({
+          rows: document.querySelectorAll('.source-row').length,
+          version: document.querySelector('#current-version').textContent,
+          pending: document.querySelectorAll('.latency.pending').length,
+          hint: document.querySelector('#hint').textContent
+        })`)
+        log(`UPDATE_CENTER_EARLY ${JSON.stringify(early)}`)
+        if (early.rows < 4 || early.version !== '0.2.44') throw new Error('更新中心未立即显示基础信息')
         await new Promise(resolve => setTimeout(resolve, 9000))
         const snapshot = await updateCenterWindow!.webContents.executeJavaScript(`(async () => {
           const first = { rows: document.querySelectorAll('.source-row').length, page: document.querySelector('#page-label').textContent }
@@ -1081,6 +1223,7 @@ function startSingleInstance(attempt = 0): void {
   app.on('before-quit', () => {
     quitting = true
     updateCenterWindow?.close()
+    updateProgress?.close()
     closeSplash(); dmgAbort?.abort(); dmgNotice?.close(); updateNotice?.close(); resetNotificationContext(null); saveWindow()
     if (saveTimer) clearTimeout(saveTimer); if (startupTimer) clearInterval(startupTimer); if (startupDelay) clearTimeout(startupDelay)
     hideWorkspaceNavigation(); endLoading(); if (pageView && !pageView.webContents.isDestroyed()) pageView.webContents.close(); pageView = undefined; if (versionTimer) clearInterval(versionTimer); stopBusinessHealth(); if (shellTimer) clearInterval(shellTimer)

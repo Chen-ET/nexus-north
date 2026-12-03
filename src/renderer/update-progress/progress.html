@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src desktop:; style-src desktop:; script-src desktop:; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="dark">
+  <title>Nexus North 更新</title>
+  <link rel="stylesheet" href="desktop://update-progress/progress.css">
+  <script src="desktop://update-progress/progress.js" defer></script>
+</head>
+<body>
+  <header class="titlebar">
+    <img src="desktop://assets/app.png" alt="">
+    <strong>Nexus North</strong>
+    <span class="divider"></span>
+    <span>客户端更新</span>
+    <button class="close" id="close" type="button" aria-label="关闭">×</button>
+  </header>
+  <main>
+    <div class="heading">
+      <div class="update-icon" id="update-icon">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+      </div>
+      <div class="heading-copy">
+        <span class="eyebrow">NEXUS NORTH · UPDATE</span>
+        <h1 id="title">正在下载更新</h1>
+        <p id="subtitle">正在准备安装包…</p>
+      </div>
+      <strong class="percent" id="percent">0%</strong>
+    </div>
+    <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress"><span id="progress-fill"></span></div>
+    <div class="stats">
+      <div><small>下载速度</small><strong id="speed">—</strong></div>
+      <div><small>预计剩余</small><strong id="eta">—</strong></div>
+      <div><small>已下载</small><strong id="size">—</strong></div>
+    </div>
+    <p class="message" id="message">更新将在后台继续下载，完成后可在这里直接安装。</p>
+  </main>
+  <footer>
+    <span class="hint" id="hint">下载完成后可直接安装</span>
+    <div class="actions" id="actions"></div>
+  </footer>
+</body>
+</html>
