@@ -9,6 +9,14 @@
 
 应用名称、Bundle ID 和图标由 [品牌配置](../branding.json) 统一管理。Mac 使用 ICNS 图标和支持深浅模式的菜单栏 Template 图标；窗口内没有工具栏，系统菜单提供退出、编辑和窗口操作。
 
+## 安装位置要求
+
+Mac 安装版在创建业务窗口和获取用户目录单实例锁之前，使用 Electron 原生 API 检查是否位于“应用程序”目录。若从 DMG、Downloads 或桌面直接启动，只显示“移到应用程序并重新打开 / 退出”，不能继续进入业务页面。
+
+用户确认后调用 `app.moveToApplicationsFolder()`，成功时由原生 API 退出旧进程并从应用程序目录重新启动。取消、授权取消、复制失败或同名冲突未确认时退出当前启动。目录已有同名应用时再次确认替换；已有版本正在运行时要求用户先保存并退出旧版，不自动结束旧进程。应用程序目录的识别和选择遵循 macOS/Electron 原生规则。
+
+Windows、源码开发模式和开发烟雾检查不执行迁移。此限制只对重新构建并安装的新 Mac 包生效；Windows 上的测试验证了启动控制流，但复制、权限授权和重新启动仍需 Mac 真机验收。此检查不会绕过 Gatekeeper 或修改应用签名。
+
 ## 在 Mac 上生成 DMG 与 ZIP
 
 要求受当前 Electron 版本支持的 macOS、Node >= 22.12.0。源码中已提供图标，无需在 Mac 上运行依赖 Windows 字体的图标生成脚本。
@@ -32,7 +40,7 @@ export NEXUS_MAC_SIGN=1
 npm run dist:mac:arm64 -- --publish never
 ```
 
-正式模式启用 Hardened Runtime 和 notarization。未配置 Apple 凭据时不要启用正式签名模式。自动更新地址应在完成签名、公证及升级验收后再启用。
+正式模式启用 Hardened Runtime 和 notarization。未配置 Apple 凭据时不要启用正式签名模式。内测版本可检查更新并由用户确认下载 DMG，再按系统提示手动替换；只有已安装应用与新版本都正式签名时才采用原生更新安装路径，仍需用户确认下载与安装。
 
 ## CI 同时构建 Windows 与 macOS
 

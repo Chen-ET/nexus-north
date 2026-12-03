@@ -15,7 +15,7 @@ async function request(endpoint, method = 'GET', body, optional = false) {
     ...(body ? { body: JSON.stringify(body) } : {})
   })
   if (optional && response.status === 404) return null
-  if (!response.ok) throw new Error(`GitHub ${method} ${endpoint}: HTTP ${response.status}`)
+  if (!response.ok) throw Object.assign(new Error(`GitHub ${method} ${endpoint}: HTTP ${response.status}`), { status: response.status })
   return response.status === 204 ? null : response.json()
 }
 function output(key, value) { if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`) }
@@ -65,7 +65,11 @@ async function prepare() {
   if (repository.toLowerCase() === (process.env.GITHUB_REPOSITORY || '').toLowerCase()) throw new Error('Use the separately approved public download repository')
   const repo = await request('')
   if (repo.private || repo.archived) throw new Error('Download repository must be public and active')
-  const commits = await request('/commits?per_page=1')
+  let commits
+  try { commits = await request('/commits?per_page=1') } catch (error) {
+    if (error.status === 409) throw new Error(`下载仓库尚未初始化。请先在 https://github.com/${repository} 创建并提交 README.md，然后新建一次 Run workflow。`)
+    throw error
+  }
   if (!commits.length) throw new Error('Initialize the download repository with a README')
   const latest = await request('/releases/latest', 'GET', undefined, true)
   if (latest && compareVersions(version, String(latest.tag_name).replace(/^v/, '')) <= 0) {

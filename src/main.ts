@@ -4,7 +4,9 @@ import { readPreferences, writePreferences, restoreBounds, closeAction, type Pre
 import { RotatingLogger } from './logger'
 import { connectionProblem, statusPage } from './connection'
 import { BRAND } from './branding'
-import { canDownloadUpdate, downloadPage } from './update-policy'
+import { enforceMacInstallLocation } from './mac-install-location'
+import { canDownloadUpdate, downloadPage, downloadAfterConfirmation } from './update-policy'
+import { selectDmg, downloadDmg, verifyDmg, type DmgAsset } from './dmg-update'
 import { NotificationGate } from './desktop-notifications'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
@@ -30,6 +32,13 @@ let updateBusy = false
 let updateDownloading = false
 let updatePercent = 0
 let installedMacSigned = false
+let dmgReady: { asset: DmgAsset; file: string } | undefined
+let dmgAbort: AbortController | undefined
+let dmgNotice: Notification | undefined
+let dmgPromptBusy = false
+let updateAvailableVersion = ''
+let lastUpdateNoticeVersion = ''
+let updateNotice: Notification | undefined
 let webCheckBusy = false
 let shellTimer: NodeJS.Timeout | undefined
 let logger: RotatingLogger | undefined
@@ -38,6 +47,14 @@ let preferencesFile = ''
 let saveTimer: NodeJS.Timeout | undefined
 let connectionTimer: NodeJS.Timeout | undefined
 let loadingView: WebContentsView | undefined
+let workspaceNavView: WebContentsView | undefined
+let workspaceNavMode: boolean | undefined
+let startupTimer: NodeJS.Timeout | undefined
+let startupDelay: NodeJS.Timeout | undefined
+let startupAnimationStarted = 0
+let startupProgress = 0
+let startupReady = false
+let startupFinished = false
 let problem = connectionProblem('UNKNOWN')
 let closePending = false
 const notificationGate = new NotificationGate()
@@ -104,6 +121,36 @@ function endLoading(): void {
     loadingView = undefined
   }
 }
+function positionWorkspaceNavigation(): void {
+  if (!mainWindow || !workspaceNavView) return
+  const [width] = mainWindow.getContentSize()
+  if (process.platform === 'win32') workspaceNavView.setBounds({ x: 0, y: 0, width, height: 32 })
+  else workspaceNavView.setBounds({ x: Math.max(14, width - 140), y: 12, width: 126, height: 36 })
+}
+function hideWorkspaceNavigation(): void {
+  if (!workspaceNavView) return
+  mainWindow?.contentView.removeChildView(workspaceNavView)
+  workspaceNavView.webContents.close()
+  workspaceNavView = undefined
+  workspaceNavMode = undefined
+}
+function showWorkspaceNavigation(workspace = true): void {
+  if (!mainWindow) return
+  if (!workspaceNavView || workspaceNavMode !== workspace) {
+    hideWorkspaceNavigation()
+    workspaceNavMode = workspace
+    workspaceNavView = new WebContentsView({ webPreferences: { nodeIntegration: false, sandbox: true, contextIsolation: true, partition: 'persist:nexus-north' } })
+    workspaceNavView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    workspaceNavView.webContents.on('will-navigate', (event, url) => {
+      event.preventDefault()
+      if (url === 'desktop://action/home') loadHome()
+    })
+    void workspaceNavView.webContents.loadURL(`desktop://workspace-nav/${workspace ? 'workspace' : ''}`).catch(error => log(`工作台导航加载失败: ${error.message}`))
+  }
+  mainWindow.contentView.removeChildView(workspaceNavView)
+  mainWindow.contentView.addChildView(workspaceNavView)
+  positionWorkspaceNavigation()
+}
 function beginLoading(): void {
   endLoading()
   if (!mainWindow) return
@@ -112,7 +159,7 @@ function beginLoading(): void {
   loadingView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   loadingView.webContents.on('will-navigate', event => event.preventDefault())
   mainWindow.contentView.addChildView(loadingView)
-  const resize = () => { if (mainWindow && loadingView) { const [width, height] = mainWindow.getContentSize(); loadingView.setBounds({ x: 0, y: 0, width, height }) } }
+  const resize = () => { if (mainWindow && loadingView) { const [width, height] = mainWindow.getContentSize(); const top = process.platform === 'win32' ? 32 : 0; loadingView.setBounds({ x: 0, y: top, width, height: height - top }) } }
   resize()
   const view = loadingView
   void view.webContents.loadURL('desktop://loading/').catch(error => {
@@ -139,6 +186,54 @@ async function requestClose(): Promise<void> {
     if (selected === 'tray' && tray) mainWindow.hide(); else app.quit()
   } finally { closePending = false }
 }
+function sendStartupProgress(value: number): void {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.getURL() !== 'desktop://startup/') return
+  void mainWindow.webContents.executeJavaScript(`window.updateStartupProgress?.(${Math.max(0, Math.min(100, value))})`).catch(() => {})
+}
+function updateStartupProgress(): void {
+  if (!startupAnimationStarted || startupFinished) return
+  const elapsed = Date.now() - startupAnimationStarted
+  if (elapsed < 7000) {
+    const target = Math.min(99.5, elapsed / 7000 * 100)
+    const catchUp = Math.max(0, target - startupProgress) * 0.22
+    startupProgress = Math.min(target, startupProgress + catchUp + 0.12 + Math.random() * 0.3)
+  } else if (startupReady) startupProgress = 100
+  else startupProgress = Math.min(99, startupProgress + Math.random() * 0.15)
+  sendStartupProgress(startupProgress)
+}
+async function presentStartup(): Promise<void> {
+  if (!mainWindow) return
+  if (process.platform === 'win32') showWorkspaceNavigation(false)
+  try {
+    await mainWindow.loadURL('desktop://startup/')
+    startupAnimationStarted = Date.now()
+    startupTimer = setInterval(updateStartupProgress, 100)
+    updateStartupProgress()
+  } catch (error) { log(`启动页加载失败: ${String(error)}`); loadHome() }
+}
+async function completeStartup(presentation: Promise<void>): Promise<void> {
+  await presentation
+  if (startupFinished || quitting) return
+  startupReady = true
+  const remaining = Math.max(0, 7000 - (Date.now() - startupAnimationStarted))
+  startupDelay = setTimeout(() => {
+    startupProgress = 100
+    sendStartupProgress(100)
+    startupDelay = setTimeout(() => { startupFinished = true; loadHome() }, 700)
+  }, remaining)
+}
+function loadHome(): void {
+  if (!mainWindow) return
+  startupFinished = true
+  if (startupTimer) clearInterval(startupTimer)
+  if (startupDelay) clearTimeout(startupDelay)
+  startupTimer = undefined
+  startupDelay = undefined
+  hideWorkspaceNavigation()
+  if (process.platform === 'win32') showWorkspaceNavigation(false)
+  failedUrl = ''
+  void mainWindow.loadURL('desktop://home/').catch(error => log(`首页加载失败: ${error.message}`))
+}
 function loadSite(): void {
   if (!mainWindow) return
   failedUrl = ''
@@ -163,7 +258,10 @@ function attachWindow(win: BrowserWindow): void {
     if (input.type !== 'keyDown') return
     const key = input.key.toLowerCase()
     const modifier = input.control || input.meta
-    if (key === 'f5' || (modifier && key === 'r')) {
+    if (win === mainWindow && input.alt && key === 'home') {
+      event.preventDefault()
+      loadHome()
+    } else if (key === 'f5' || (modifier && key === 'r')) {
       event.preventDefault()
       if (win === mainWindow && failedUrl) loadSite()
       else if (input.shift || input.control && key === 'f5') contents.reloadIgnoringCache()
@@ -172,13 +270,18 @@ function attachWindow(win: BrowserWindow): void {
     else if (key === 'f11') { event.preventDefault(); win.setFullScreen(!win.isFullScreen()) }
   })
   const guard = (event: Electron.Event, url: string) => {
-    if (win === mainWindow && url.startsWith('desktop://action/') && contents.getURL() === 'desktop://offline/') {
+    if (win === mainWindow && url.startsWith('desktop://action/')) {
       event.preventDefault()
-      if (url === 'desktop://action/retry') loadSite()
-      else if (url === 'desktop://action/logs') void shell.openPath(app.getPath('logs'))
+      const current = contents.getURL()
+      if (url === 'desktop://action/workspace' && current === 'desktop://home/') loadSite()
+      else if (current === 'desktop://offline/') {
+        if (url === 'desktop://action/retry') loadSite()
+        else if (url === 'desktop://action/home') loadHome()
+        else if (url === 'desktop://action/logs') void shell.openPath(app.getPath('logs'))
+      }
       return
     }
-    if (url === 'desktop://offline/' || isInternalNavigation(url, config)) return
+    if (url === 'desktop://home/' || url.startsWith('desktop://home/#') || url === 'desktop://offline/' || isInternalNavigation(url, config)) return
     event.preventDefault()
     if (smoke) { log(`SMOKE_UNTRUSTED_NAVIGATION ${url}`); app.exit(1); return }
     void external(url).catch(error => log(error.message))
@@ -206,6 +309,8 @@ function showFailure(code: number | string): void {
   problem = connectionProblem(code)
   log(`页面连接失败: ${problem.code} ${problem.title}`)
   endLoading()
+  hideWorkspaceNavigation()
+  if (process.platform === 'win32') showWorkspaceNavigation(false)
   failedUrl = config.siteUrl
   if (mainWindow && !mainWindow.isDestroyed()) void mainWindow.loadURL('desktop://offline/').catch(error => log(error.message))
 }
@@ -270,6 +375,66 @@ async function checkWebVersion(manual = false): Promise<void> {
     if (manual) await dialog.showMessageBox({ type: 'warning', message: '无法检测 Web 更新', detail: String(error) })
   } finally { webCheckBusy = false }
 }
+async function openDownloadedDmg(): Promise<void> {
+  if (!dmgReady || quitting || dmgPromptBusy) return
+  dmgPromptBusy = true
+  try {
+    const ready = dmgReady
+    if (!await verifyDmg(ready.file, ready.asset)) {
+      dmgReady = undefined; updateReady = false
+      await dialog.showMessageBox({ type: 'warning', message: '安装包已丢失或校验失败，请重新检查更新下载。' })
+      return
+    }
+    const answer = await dialog.showMessageBox(mainWindow!, {
+      message: `Mac 更新 ${ready.asset.version} 已下载`,
+      detail: '文件完整性校验已通过。打开 DMG 后，请保存工作并退出旧客户端，再将新版应用拖入 Applications。macOS 仍会按系统规则检查应用。',
+      buttons: ['稍后', '打开 DMG 安装包'], defaultId: 0, cancelId: 0
+    })
+    if (answer.response !== 1 || quitting) return
+    if (!await verifyDmg(ready.file, ready.asset)) {
+      dmgReady = undefined; updateReady = false
+      await dialog.showMessageBox({ type: 'warning', message: '安装包发生变化，请重新下载。' })
+      return
+    }
+    const error = await shell.openPath(ready.file)
+    if (error) await dialog.showMessageBox({ type: 'warning', message: '无法打开 DMG 安装包', detail: error })
+  } finally { dmgPromptBusy = false }
+}
+async function fetchMacDmg(asset: DmgAsset, manual: boolean): Promise<void> {
+  updateDownloading = true; updatePercent = 0
+  dmgAbort = new AbortController()
+  try {
+    const file = await downloadDmg(asset, path.join(app.getPath('userData'), 'updates', 'mac-dmg'), {
+      fetcher: (url, options) => net.fetch(url, options), signal: dmgAbort.signal,
+      onProgress: percent => { updatePercent = percent }
+    })
+    dmgReady = { asset, file }; updateReady = true; updateDownloading = false; dmgAbort = undefined
+    if (quitting) return
+    log(`Mac DMG 更新已完成完整性校验，版本 ${asset.version}`)
+    if (mainWindow?.isVisible() && mainWindow.isFocused()) await openDownloadedDmg()
+    else if (Notification.isSupported()) {
+      dmgNotice = new Notification({ title: BRAND.name, body: `版本 ${asset.version} 的 DMG 已下载，点击确认打开安装包。`, icon: path.join(app.getAppPath(), BRAND.icon) })
+      dmgNotice.on('click', () => { showMain(); void openDownloadedDmg().catch(error => log(String(error))) })
+      dmgNotice.on('close', () => { dmgNotice = undefined })
+      dmgNotice.show()
+    }
+  } catch (error) {
+    log(`下载 Mac DMG 更新失败: ${String(error)}`)
+    if (manual && !quitting) await dialog.showMessageBox({ type: 'warning', message: 'Mac 更新安装包下载失败', detail: '请检查网络并重试。校验失败的临时文件不会用于安装。' })
+  } finally { updateDownloading = false; dmgAbort = undefined }
+}
+function announceAvailableUpdate(version: string): void {
+  updateAvailableVersion = version
+  refreshTrayMenu()
+  if (lastUpdateNoticeVersion === version || !Notification.isSupported()) return
+  lastUpdateNoticeVersion = version
+  updateNotice?.close()
+  const notice = new Notification({ title: BRAND.name, body: `发现客户端新版本 ${version}，点击后可选择是否下载。`, icon: path.join(app.getAppPath(), BRAND.icon) })
+  updateNotice = notice
+  notice.on('click', () => { showMain(); void checkShellUpdate(true) })
+  notice.on('close', () => { if (updateNotice === notice) updateNotice = undefined })
+  notice.show()
+}
 async function checkShellUpdate(manual = false): Promise<void> {
   if (!app.isPackaged || !config.shellUpdateUrl) {
     if (manual) await dialog.showMessageBox({ message: '客户端更新尚未启用。', detail: '请使用已配置更新源的安装版；开发模式不执行安装包更新。' })
@@ -284,23 +449,36 @@ async function checkShellUpdate(manual = false): Promise<void> {
   try {
     const result = await autoUpdater.checkForUpdates()
     if (!result?.isUpdateAvailable) {
+      updateAvailableVersion = ''; updateNotice?.close(); refreshTrayMenu()
       if (manual) await dialog.showMessageBox({ message: '当前客户端已是最新版本。', detail: `当前版本：${app.getVersion()}` })
       return
     }
+    updateAvailableVersion = result.updateInfo.version
+    refreshTrayMenu()
     const signed = (result.updateInfo as typeof result.updateInfo & { macSigned?: boolean }).macSigned === true
-    if (!canDownloadUpdate(process.platform, installedMacSigned, signed)) {
-      if (manual) {
-        const answer = await dialog.showMessageBox({ message: `发现新版本 ${result.updateInfo.version}`, detail: '当前 Mac 应用或新版本采用内测签名，需要下载安装 DMG。正式签名版本可使用自动下载和安装。', buttons: ['打开安装包下载页', '稍后'], defaultId: 0, cancelId: 1 })
-        if (answer.response === 0) await shell.openExternal(downloadPage(config.shellUpdateUrl))
+    await downloadAfterConfirmation(manual, async () => {
+      const answer = await dialog.showMessageBox({
+        message: `发现新版本 ${result.updateInfo.version}，是否下载更新？`,
+        detail: `当前版本：${app.getVersion()}。选择“稍后”不会下载。下载完成后仍由你确认安装。`,
+        buttons: ['稍后', '下载更新'], defaultId: 0, cancelId: 0
+      })
+      return answer.response === 1
+    }, () => {
+      updateNotice?.close()
+      if (!canDownloadUpdate(process.platform, installedMacSigned, signed)) {
+        if (process.platform === 'darwin') {
+          const arch = process.arch === 'arm64' || app.runningUnderARM64Translation ? 'arm64' : 'x64'
+          const asset = selectDmg(result.updateInfo, arch, config.shellUpdateUrl)
+          void fetchMacDmg(asset, true)
+        } else {
+          void shell.openExternal(downloadPage(config.shellUpdateUrl))
+        }
+        return
       }
-      return
-    }
-    if (process.platform === 'darwin') {
-      updateDownloading = true
+      updateDownloading = true; updatePercent = 0
       void autoUpdater.downloadUpdate().catch(error => { updateDownloading = false; log(`下载客户端更新失败: ${String(error)}`) })
-    }
-    if (result.downloadPromise) void result.downloadPromise.catch(error => { updateDownloading = false; log(`下载客户端更新失败: ${String(error)}`) })
-    if (manual) await dialog.showMessageBox({ message: `发现新版本 ${result.updateInfo.version}，正在后台下载。`, detail: '下载完成后会提示安装；不会自动重启或中断当前工作。' })
+    })
+    if (!manual) announceAvailableUpdate(result.updateInfo.version)
   } catch (error) {
     log(`客户端更新检查失败: ${String(error)}`)
     if (manual) await dialog.showMessageBox({ type: 'warning', message: '暂时无法检查客户端更新', detail: '请检查网络，并确认公开下载仓库已成功发布更新。首次发布前或下载地址不可访问时会出现此提示。' })
@@ -310,9 +488,9 @@ function setupUpdater(): void {
   if (!app.isPackaged || !config.shellUpdateUrl) return
   try { installedMacSigned = JSON.parse(readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8')).nexusMacSigned === true } catch { installedMacSigned = false }
   autoUpdater.setFeedURL({ provider: 'generic', url: config.shellUpdateUrl })
-  autoUpdater.autoDownload = process.platform === 'win32'
+  autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
-  autoUpdater.on('update-available', () => { if (autoUpdater.autoDownload) { updateDownloading = true; updatePercent = 0 } })
+  autoUpdater.on('update-available', info => { updateAvailableVersion = info.version; refreshTrayMenu() })
   autoUpdater.on('download-progress', progress => { updatePercent = progress.percent })
   autoUpdater.on('error', error => { updateDownloading = false; log(`客户端更新错误: ${error.message}`) })
   autoUpdater.on('update-downloaded', () => {
@@ -324,6 +502,7 @@ function setupUpdater(): void {
   shellTimer.unref()
 }
 async function installShellUpdate(): Promise<void> {
+  if (dmgReady) { await openDownloadedDmg(); return }
   if (!updateReady) { await dialog.showMessageBox({ message: '当前没有已下载的更新。' }); return }
   const result = await dialog.showMessageBox({ message: '保存工作并重启安装更新？', buttons: ['取消', '重启安装'], defaultId: 0, cancelId: 0 })
   if (result.response === 1) { quitting = true; autoUpdater.quitAndInstall() }
@@ -338,14 +517,14 @@ function makeTray(): void {
 }
 function refreshTrayMenu(): void {
   tray?.setContextMenu(Menu.buildFromTemplate([
-    { label: '打开工作台', click: showMain }, { label: '返回首页', click: () => { showMain(); loadSite() } },
+    { label: '进入工作台', click: () => { showMain(); loadSite() } }, { label: '公司首页', click: () => { showMain(); loadHome() } },
     { label: '刷新页面', click: () => { showMain(); if (failedUrl) loadSite(); else mainWindow?.reload() } },
     { type: 'separator' },
     { label: '桌面业务通知', type: 'checkbox', checked: preferences.desktopNotificationsEnabled !== false, click: item => {
       preferences.desktopNotificationsEnabled = item.checked; savePreferences(); refreshTrayMenu()
     } },
     { label: '检查 Web 更新', click: () => { void checkWebVersion(true) } },
-    { label: '检查客户端更新', click: () => { void checkShellUpdate(true) } },
+    { label: updateAvailableVersion ? `检查客户端更新（${updateAvailableVersion}）` : '检查客户端更新', click: () => { void checkShellUpdate(true) } },
     { label: '安装已下载的更新', click: () => { void installShellUpdate() } },
     { label: '打开日志目录', click: () => { void shell.openPath(app.getPath('logs')) } },
     { label: '关闭窗口时', submenu: [
@@ -373,6 +552,29 @@ async function start(): Promise<void> {
   session.fromPartition('persist:nexus-north').protocol.handle('desktop', request => {
     const local = new URL(request.url)
     if (local.hostname === 'assets' && local.pathname === '/app.png') return net.fetch(pathToFileURL(path.join(app.getAppPath(), BRAND.icon)).href)
+    if (local.hostname === 'home') {
+      const files: Record<string, string> = {
+        '/': 'index.html', '/styles.css': 'styles.css', '/home.js': 'home.js',
+        '/assets/workspace.svg': 'assets/workspace.svg', '/assets/guide.svg': 'assets/guide.svg', '/assets/security.svg': 'assets/security.svg'
+      }
+      const file = files[local.pathname] || ''
+      if (!file) return new Response('', { status: 404 })
+      const contentType = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : file.endsWith('.svg') ? 'image/svg+xml' : 'text/javascript; charset=utf-8'
+      return new Response(readFileSync(path.join(app.getAppPath(), 'home', file)), { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } })
+    }
+    if (local.hostname === 'startup') {
+      const files: Record<string, string> = { '/': 'startup.html', '/startup.css': 'startup.css', '/startup.js': 'startup.js' }
+      const file = files[local.pathname] || ''
+      if (!file) return new Response('', { status: 404 })
+      const contentType = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8'
+      return new Response(readFileSync(path.join(app.getAppPath(), 'home', file)), { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } })
+    }
+    if (local.hostname === 'workspace-nav' && (local.pathname === '/' || local.pathname === '/workspace')) {
+      const mode = process.platform === 'win32' ? 'titlebar' : 'floating'
+      const workspace = local.pathname === '/workspace' ? ' workspace' : ''
+      const html = readFileSync(path.join(app.getAppPath(), 'home', 'workspace-nav.html'), 'utf8').replace('<body>', `<body class="${mode}${workspace}">`)
+      return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })
+    }
     if (local.hostname !== 'offline' && local.hostname !== 'loading') return new Response('', { status: 404 })
     return new Response(statusPage(local.hostname === 'loading', problem, config.siteUrl, BRAND.name), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })
   })
@@ -383,6 +585,7 @@ async function start(): Promise<void> {
   mainWindow = new BrowserWindow({
     ...bounds, title: BRAND.name, minWidth: Math.min(1000, bounds.width), minHeight: Math.min(680, bounds.height), show: false,
     icon: path.join(app.getAppPath(), BRAND.icon),
+    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#ffffff', symbolColor: '#12263f', height: 32 } } : {}),
     webPreferences: {
       nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false,
       partition: 'persist:nexus-north', backgroundThrottling: false,
@@ -395,11 +598,12 @@ async function start(): Promise<void> {
   mainWindow.on('move', scheduleSave)
   mainWindow.on('maximize', scheduleSave)
   mainWindow.on('unmaximize', scheduleSave)
-  mainWindow.on('resize', () => { if (loadingView && mainWindow) { const [width, height] = mainWindow.getContentSize(); loadingView.setBounds({ x: 0, y: 0, width, height }) } })
+  mainWindow.on('resize', () => { positionWorkspaceNavigation(); if (loadingView && mainWindow) { const [width, height] = mainWindow.getContentSize(); const top = process.platform === 'win32' ? 32 : 0; loadingView.setBounds({ x: 0, y: top, width, height: height - top }) } })
   mainWindow.once('ready-to-show', () => mainWindow?.show())
   mainWindow.webContents.on('did-start-navigation', (_event, url, inPlace, isMainFrame) => {
     if (isMainFrame && !inPlace) resetNotificationContext(null)
-    if (isMainFrame && !inPlace && isInternalNavigation(url, config)) beginLoading()
+    if (isMainFrame && !inPlace && isInternalNavigation(url, config)) { beginLoading(); showWorkspaceNavigation() }
+    else if (isMainFrame && !inPlace) { if (process.platform === 'win32') showWorkspaceNavigation(false); else hideWorkspaceNavigation() }
   })
   mainWindow.webContents.on('did-navigate', (_event, url, responseCode) => {
     if (isInternalNavigation(url, config) && responseCode >= 400) showFailure(responseCode)
@@ -418,6 +622,7 @@ async function start(): Promise<void> {
   Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([
     { role: 'appMenu', label: BRAND.name }, { role: 'editMenu' }, { role: 'windowMenu' }
   ]) : null)
+  const startupPresentation = smoke ? Promise.resolve() : presentStartup()
   if (smoke) {
     if (process.argv.includes('--smoke-notifications')) {
       const timeout = setTimeout(() => { closeFixture?.(); log('NOTIFICATION_SMOKE_TIMEOUT'); app.exit(1) }, 15000)
@@ -448,7 +653,7 @@ async function start(): Promise<void> {
     const dingLogin = process.argv.includes('--smoke-dingtalk')
     const online = dingLogin || process.argv.includes('--smoke-site')
     const timeout = setTimeout(() => { log('SMOKE_TIMEOUT'); app.exit(1) }, 45000)
-    await mainWindow.loadURL(online ? config.siteUrl : 'desktop://offline/')
+    await mainWindow.loadURL(online ? config.siteUrl : 'desktop://home/')
     if (dingLogin) {
       const contents = mainWindow.webContents
       const authorizedPage = new Promise<void>(resolve => {
@@ -473,7 +678,7 @@ async function start(): Promise<void> {
       await authorizedPage
     }
     const result = await mainWindow.webContents.executeJavaScript('({ title: document.title, url: location.href, node: typeof require, isolated: typeof process })')
-    const validPage = dingLogin ? new URL(result.url).origin === 'https://login.dingtalk.com' : online ? isTrustedUrl(result.url, config) : result.title === '连接暂时不可用'
+    const validPage = dingLogin ? new URL(result.url).origin === 'https://login.dingtalk.com' : online ? isTrustedUrl(result.url, config) : result.url === 'desktop://home/' && result.title.includes('工作导航')
     if (dingLogin) result.url = new URL(result.url).origin + new URL(result.url).pathname
     const invalidMenu = process.platform !== 'darwin' && (Menu.getApplicationMenu() !== null || mainWindow.isMenuBarVisible())
     if (!validPage || result.node !== 'undefined' || result.isolated !== 'undefined' || invalidMenu) throw new Error(`Smoke failed: ${JSON.stringify(result)}`)
@@ -488,19 +693,56 @@ async function start(): Promise<void> {
   }
   try { makeTray() } catch (error) { log(`托盘初始化失败，关闭窗口将退出应用: ${String(error)}`) }
   mainWindow.show()
-  loadSite()
   if (config.webVersionUrl) {
     await checkWebVersion()
     versionTimer = setInterval(() => void checkWebVersion(), config.webVersionIntervalSeconds * 1000)
     versionTimer.unref()
   }
   setupUpdater()
+  void completeStartup(startupPresentation).catch(startupFailure)
 }
-if (!app.requestSingleInstanceLock()) app.quit()
-else {
+function startupFailure(error: unknown): void {
+  log(String(error))
+  if (!smoke) dialog.showErrorBox('客户端启动失败', String(error))
+  app.exit(1)
+}
+function startSingleInstance(): void {
+  if (!app.requestSingleInstanceLock()) { app.quit(); return }
   app.on('second-instance', showMain)
-  app.on('before-quit', () => { quitting = true; resetNotificationContext(null); saveWindow(); if (saveTimer) clearTimeout(saveTimer); endLoading(); if (versionTimer) clearInterval(versionTimer); if (shellTimer) clearInterval(shellTimer); tray?.destroy() })
+  app.on('before-quit', () => { quitting = true; dmgAbort?.abort(); dmgNotice?.close(); updateNotice?.close(); resetNotificationContext(null); saveWindow(); if (saveTimer) clearTimeout(saveTimer); if (startupTimer) clearInterval(startupTimer); if (startupDelay) clearTimeout(startupDelay); hideWorkspaceNavigation(); endLoading(); if (versionTimer) clearInterval(versionTimer); if (shellTimer) clearInterval(shellTimer); tray?.destroy() })
   app.on('window-all-closed', () => { if (!tray) app.quit() })
   app.on('activate', showMain)
-  void app.whenReady().then(start).catch(error => { log(String(error)); if (!smoke) dialog.showErrorBox('客户端启动失败', String(error)); app.exit(1) })
+  void app.whenReady().then(start).catch(startupFailure)
 }
+if (process.platform === 'darwin' && app.isPackaged) {
+  // Gate installation before taking the profile lock or creating any business window.
+  void app.whenReady().then(async () => {
+    const result = await enforceMacInstallLocation({
+      platform: process.platform, packaged: app.isPackaged,
+      inApplications: () => app.isInApplicationsFolder(),
+      askMove: async () => {
+        const answer = await dialog.showMessageBox({
+          type: 'question', title: BRAND.name, message: `请先将 ${BRAND.name} 安装到“应用程序”`,
+          detail: '从安装磁盘、下载目录或桌面直接运行不可用。移动完成后将重新打开应用；如出现系统授权，请按 macOS 提示处理。',
+          buttons: ['移到应用程序并重新打开', '退出'], defaultId: 0, cancelId: 1
+        })
+        return answer.response === 0
+      },
+      move: options => app.moveToApplicationsFolder(options),
+      confirmConflict: type => {
+        if (type === 'existsAndRunning') {
+          dialog.showMessageBoxSync({ type: 'info', title: BRAND.name, message: `旧版 ${BRAND.name} 正在运行`, detail: '请保存工作并退出旧版，再重新打开安装包。', buttons: ['确定'] })
+          return false
+        }
+        return dialog.showMessageBoxSync({
+          type: 'question', title: BRAND.name, message: `应用程序目录已有 ${BRAND.name}，是否替换？`,
+          detail: '确认后将替换现有应用。登录数据和用户偏好仍保存在独立用户目录中。',
+          buttons: ['取消', '替换并继续'], defaultId: 0, cancelId: 0
+        }) === 1
+      },
+      showFailure: async message => { await dialog.showMessageBox({ type: 'warning', title: BRAND.name, message: '需要先完成安装', detail: message, buttons: ['退出'] }) }
+    })
+    if (result === 'continue') startSingleInstance()
+    else if (result === 'exit') app.quit()
+  }).catch(startupFailure)
+} else startSingleInstance()

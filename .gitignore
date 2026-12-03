@@ -4,3 +4,4 @@ release/
 *.log
 .desktop-smoke/
 .tools/
+artifacts/

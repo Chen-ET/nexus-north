@@ -2,7 +2,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const yaml = require('js-yaml')
-const { publish } = require('../scripts/ci-release.cjs')
+const { prepare, publish } = require('../scripts/ci-release.cjs')
 const repository = 'Chen-ET/nexus-north-releases'
 const version = '0.1.12'
 function fixture(t, missing = false) {
@@ -61,6 +61,23 @@ function fixture(t, missing = false) {
   })
   return { uploaded, published: () => published }
 }
+test('空下载仓库返回初始化 README 指引，不自动创建公开提交', async t => {
+  const originalFetch = global.fetch
+  const keys = ['RELEASES_TOKEN', 'PUBLISH_UPDATE', 'BUILD_WINDOWS', 'BUILD_MACOS', 'GITHUB_REF_NAME', 'SOURCE_DEFAULT_BRANCH', 'GITHUB_REPOSITORY', 'GITHUB_RUN_NUMBER', 'REQUESTED_VERSION', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY']
+  const original = Object.fromEntries(keys.map(key => [key, process.env[key]]))
+  Object.assign(process.env, { RELEASES_TOKEN: 'test-only-token', PUBLISH_UPDATE: 'true', BUILD_WINDOWS: 'true', BUILD_MACOS: 'true', GITHUB_REF_NAME: 'master', SOURCE_DEFAULT_BRANCH: 'master', GITHUB_REPOSITORY: 'Chen-ET/nexus-north', GITHUB_RUN_NUMBER: '99', REQUESTED_VERSION: '' })
+  delete process.env.GITHUB_OUTPUT; delete process.env.GITHUB_STEP_SUMMARY
+  global.fetch = async (url, options) => {
+    assert.equal(options.method, 'GET')
+    if (String(url).includes('/commits?')) return new Response(JSON.stringify({ message: 'Git Repository is empty.' }), { status: 409 })
+    return new Response(JSON.stringify({ private: false, archived: false, default_branch: 'main' }), { status: 200 })
+  }
+  t.after(() => {
+    global.fetch = originalFetch
+    for (const key of keys) { if (original[key] === undefined) delete process.env[key]; else process.env[key] = original[key] }
+  })
+  await assert.rejects(prepare(), /README/)
+})
 test('全部安装文件就绪后合并双架构元数据，再将草稿变为公开更新', async t => {
   const state = fixture(t)
   await publish()

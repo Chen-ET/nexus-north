@@ -1,6 +1,6 @@
 # Nexus North
 
-直接加载线上 Web 的 Electron 工作台。业务代码、无限画布及接口继续由现有 Web 发布流程维护；本工程只维护桌面窗口、托盘、下载、故障恢复和外壳更新。
+内置公司工作导航、按需加载线上 Web 的 Electron 工作台。启动时显示随客户端打包的本地两栏门户，提供真实工作入口、焦点信息轮播、公告与快捷帮助；点击工作台后才连接业务站点。业务代码、无限画布及接口继续由现有 Web 发布流程维护。本工程维护本地首页、桌面窗口、托盘、下载、故障恢复和外壳更新。
 
 ## 开始使用
 
@@ -11,7 +11,7 @@ npm ci
 npm start
 ```
 
-[站点配置](config/desktop.json) 默认直接加载实际工作台地址 `https://yibei.yibeishipinkeji.xyz:30443/`。原地址 `https://yibeishipinkeji.xyz` 会重定向到该地址，已作为额外可信来源保留，因此工作台跳转在 App 内完成。若实际入口变化，修改 `siteUrl` 即可，无需修改业务前端代码。登录及具体业务仍需使用实际账号验收。
+[站点配置](config/desktop.json) 保存点击“进入工作台”后加载的实际地址 `https://yibei.yibeishipinkeji.xyz:30443/`。原地址 `https://yibeishipinkeji.xyz` 会重定向到该地址，已作为额外可信来源保留，因此工作台跳转在 App 内完成。若实际入口变化，修改 `siteUrl` 即可，无需修改业务前端代码。登录及具体业务仍需使用实际账号验收。
 
 本地前端联调（仅未打包开发模式允许本机 HTTP）：
 
@@ -26,6 +26,8 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 | 路径 | 用途 |
 | --- | --- |
 | [主进程](src/main.ts) | 窗口、菜单、托盘、下载、权限、故障页、更新 |
+| [本地导航首页](home/index.html) | 小功能方块、两栏布局、本地轮播图与资讯公告，随客户端打包 |
+| [北斗七星启动页](home/startup.html) | 沿星图推进的初始化动画，真实初始化与至少 7 秒展示协同控制，100% 停留 700ms |
 | [配置和地址策略](src/config.ts) | HTTPS 校验、可信来源、运行时配置合并 |
 | [默认配置](config/desktop.json) | 打包时复制到应用资源目录 |
 | [连接状态页](src/connection.ts) | 启动加载、错误分类、重试和日志入口 |
@@ -74,6 +76,9 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 
 ## 已有桌面行为
 
+- 启动先显示北斗七星加载页，七颗星与连线随进度依次点亮；真实初始化不足 7 秒时以平滑随机增量补足，超过 7 秒则持续等待真实完成，100% 状态停留 700ms。
+- 启动显示本地公司服务导航，断网也可浏览；只有点击线上功能入口才加载业务系统。可从托盘“公司首页”或 `Alt+Home` 返回，返回后线上页面及其通知轮询会停止。
+- Windows 工作台标题栏直接显示“退出工作台”，保留原生最小化、最大化和关闭按钮；其他平台保留右上角悬浮返回入口。该导航不依赖线上 Web 页面实现。
 - 不显示顶部菜单栏，业务及授权弹窗也不显示；刷新、检查更新、日志和退出放在托盘菜单中。
 - 保留 `Ctrl+R` / `F5` 刷新、`Ctrl+Shift+R` 强制刷新、`F11` 全屏、`Ctrl+Q` 退出。
 - 单实例，重复启动恢复主窗口；只有最小化窗口才执行还原，保持已有最大化状态。
@@ -105,9 +110,10 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 - [更新源](update-source.json) 配置为 `Chen-ET/nexus-north-releases`，客户端不包含 GitHub Token。
 - Run workflow 默认生成递增版本；三路构建完成后，合并并校验更新描述，再公开完整 Release。失败草稿不会成为更新源。
 - Artifacts 使用 `upload-artifact@v7` 单文件上传，直接下载 EXE/DMG，不再额外套 ZIP。
-- Windows 点击托盘“检查客户端更新”即可检查并下载，完成后由用户确认安装；不会强制重启未保存工作。
-- Mac 内测签名版本提供 DMG 下载入口；只有当前应用和新版本都正式签名时才启用自动下载、安装。
-- 启动后及每四小时自动检查。显式设置空的 `shellUpdateUrl` 可以关闭更新。
+- 所有平台只在用户点击“下载更新”后传输安装包；检查时默认选中“稍后”，关闭提示不下载。
+- Windows 确认后下载 EXE，完成后再确认安装。Mac 内测版本确认后下载对应架构 DMG，校验通过后提示打开，由用户按系统提示替换应用。
+- 正式签名 Mac 保留原生更新安装路径，同样需要用户确认下载与安装。
+- 启动后及每四小时后台检查只提醒，不下载安装包。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
 需要先创建公开下载仓库并在源码仓库添加 `RELEASES_TOKEN` Secret，再通过 IDEA 推送本次配置和运行工作流。当前会话没有执行远端工作流修改、仓库创建或公开发布。一次性设置、旧版本启用方法见 [客户端更新说明](docs/client-updates.md)。
 
@@ -123,7 +129,7 @@ npm run dist:win -- --publish never
 
 启动脚本只对子进程清除可能由 Electron 终端继承的 `ELECTRON_RUN_AS_NODE`，无需修改系统环境变量。
 
-`smoke` 只在开发模式运行，使用临时用户数据目录，启动真实 Electron，加载本地故障页并检查渲染层没有 `require` 或 `process`，成功输出 `SMOKE_OK` 后退出，不访问正式站点。
+`smoke` 只在开发模式运行，使用临时用户数据目录，启动真实 Electron，加载本地公司首页并检查渲染层没有 `require` 或 `process`，成功输出 `SMOKE_OK` 后退出，不访问正式站点。
 
 `npm run smoke:site` 使用同样的临时会话实际加载配置的线上站点，检查最终地址属于可信来源，并验证渲染隔离；不登录、不提交业务数据。若顶层跳转到未受信任来源或加载超过 45 秒，检查失败退出。
 
@@ -138,6 +144,8 @@ npm run dist:win -- --publish never
 ## macOS 版本
 
 已增加 Mac ICNS 图标、菜单栏深浅模式 Template 图标，以及系统菜单、Dock 恢复和平台 API 适配。通知和审批跳转继续使用同一份 Web 与桥接代码。
+
+Mac 安装版必须先移入“应用程序”目录才能进入业务页面。从 DMG、下载目录等位置打开会提示“移到应用程序并重新打开 / 退出”；取消或移动失败则退出，同名替换需再次确认，旧版运行中则要求先退出。Windows 和开发模式不受影响。
 
 在 Mac 上执行 `npm run dist:mac:arm64 -- --publish never` 或 `npm run dist:mac:x64 -- --publish never`，生成对应 DMG 与 ZIP；`npm run dist:mac` 可同时构建两种架构。默认使用本地 ad-hoc 签名，正式 Developer ID 签名与公证需配置 Apple 凭据。
 

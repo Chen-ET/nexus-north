@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src desktop: data:; style-src desktop:; script-src desktop:; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="light">
+  <title>浙江忆北网络科技有限公司 — 工作导航</title>
+  <link rel="stylesheet" href="desktop://home/styles.css">
+  <script src="desktop://home/home.js" defer></script>
+</head>
+<body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+    <symbol id="i-service" viewBox="0 0 24 24"><path d="M4 13v-2a8 8 0 0 1 16 0v2M4 13a2 2 0 0 0 2 2h1v-5H6a2 2 0 0 0-2 2v1ZM20 13a2 2 0 0 1-2 2h-1v-5h1a2 2 0 0 1 2 2v1ZM17 18a4 4 0 0 1-4 3h-1"/></symbol>
+    <symbol id="i-news" viewBox="0 0 24 24"><path d="M5 4h14v16H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 8h18c0-1-3-1-3-8ZM10 21h4"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 20 6v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  </svg>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#top" aria-label="浙江忆北网络科技有限公司工作导航首页">
+        <img src="desktop://assets/app.png" alt="" width="38" height="38">
+        <span><strong>浙江忆北网络科技有限公司</strong><small>NEXUS NORTH · 工作导航</small></span>
+      </a>
+    </div>
+  </header>
+
+  <main id="top" class="portal-content">
+    <div class="workspace-layout">
+      <div class="left-column">
+        <section class="function-section" aria-labelledby="function-title">
+          <div class="section-bar">
+            <div class="section-title"><span class="section-icon"><svg><use href="#i-grid"/></svg></span><div><h2 id="function-title">功能导航</h2><p>当前可用工作入口</p></div></div>
+          </div>
+          <div class="function-grid">
+            <a class="function-tile" href="desktop://action/workspace">
+              <span class="tile-icon"><svg><use href="#i-grid"/></svg></span>
+              <strong>综合工作台</strong>
+              <small>WORKSPACE</small>
+            </a>
+          </div>
+        </section>
+      </div>
+
+      <div class="right-column">
+        <section class="carousel-section" aria-labelledby="carousel-title">
+          <div class="section-bar">
+            <div class="section-title"><span class="section-icon"><svg><use href="#i-news"/></svg></span><div><h2 id="carousel-title">焦点信息</h2><p>工作动态与使用提示</p></div></div>
+          </div>
+          <div class="carousel" id="carousel" aria-roledescription="轮播图" aria-label="焦点信息">
+            <div class="carousel-slides">
+              <article class="carousel-slide active" aria-hidden="false">
+                <img src="desktop://home/assets/workspace.svg" alt="">
+                <div class="slide-copy"><span>WORKSPACE</span><h3>一个入口，开始今天的工作</h3><p>业务处理、团队协作与日常办公</p><a href="desktop://action/workspace">进入工作台<svg><use href="#i-arrow"/></svg></a></div>
+              </article>
+              <article class="carousel-slide" aria-hidden="true">
+                <img src="desktop://home/assets/guide.svg" alt="">
+                <div class="slide-copy"><span>QUICK GUIDE</span><h3>让每一次操作更简单</h3><p>查看客户端快捷键与使用提示</p><a href="#news">查看使用指南<svg><use href="#i-arrow"/></svg></a></div>
+              </article>
+              <article class="carousel-slide" aria-hidden="true">
+                <img src="desktop://home/assets/security.svg" alt="">
+                <div class="slide-copy"><span>ACCOUNT SECURITY</span><h3>安全使用，从细节开始</h3><p>保护账号信息，妥善保存工作内容</p><a href="#security-news">查看安全提醒<svg><use href="#i-arrow"/></svg></a></div>
+              </article>
+            </div>
+            <div class="carousel-dots" role="group" aria-label="选择轮播图">
+              <button class="active" type="button" data-slide="0" aria-label="第 1 张" aria-pressed="true"></button>
+              <button type="button" data-slide="1" aria-label="第 2 张" aria-pressed="false"></button>
+              <button type="button" data-slide="2" aria-label="第 3 张" aria-pressed="false"></button>
+            </div>
+            <div class="carousel-controls">
+              <button type="button" id="carousel-prev" aria-label="上一张"><svg><use href="#i-prev"/></svg></button>
+              <span><b id="carousel-current">01</b> / 03</span>
+              <button type="button" id="carousel-next" aria-label="下一张"><svg><use href="#i-next"/></svg></button>
+            </div>
+          </div>
+        </section>
+
+        <section class="news-panel" id="news" aria-labelledby="news-title">
+          <div class="panel-heading"><div class="section-title"><span class="section-icon"><svg><use href="#i-bell"/></svg></span><div><h2 id="news-title">公告列表</h2><p>平台通知与实用信息</p></div></div><span class="panel-badge">3 条公告</span></div>
+          <div class="news-list">
+            <details class="news-item">
+              <summary><span class="news-type">平台公告</span><span class="news-title">新版工作导航首页已启用</span><time datetime="2026-12-03">12-03</time><svg><use href="#i-chevron"/></svg></summary>
+              <p>首页采用本地工作导航，点击“综合工作台”后才会连接线上业务系统。</p>
+            </details>
+            <details class="news-item">
+              <summary><span class="news-type guide">使用指南</span><span class="news-title">进入工作台并沿用现有登录状态</span><time>指南</time><svg><use href="#i-chevron"/></svg></summary>
+              <p>客户端会沿用已有的登录会话；如登录已失效，请按页面提示重新登录。</p>
+            </details>
+            <details class="news-item" id="security-news">
+              <summary><span class="news-type security">安全提醒</span><span class="news-title">注意账号安全与公共设备使用</span><time>重要</time><svg><use href="#i-chevron"/></svg></summary>
+              <p>请勿向他人透露账号或验证码。在公共设备上使用工作台后，请及时退出登录，并妥善保存尚未完成的工作。</p>
+            </details>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div><span class="footer-brand"><img src="desktop://assets/app.png" alt="" width="23" height="23"><strong>浙江忆北网络科技有限公司</strong><i></i>工作导航</span><span class="footer-right"><em></em>本地导航 · 安全连接<span>© <b id="copyright-year">2026</b> 浙江忆北网络科技有限公司</span></span></div>
+  </footer>
+</body>
+</html>
