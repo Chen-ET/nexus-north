@@ -55,4 +55,22 @@ body:before{background:radial-gradient(ellipse at 6% 27%,#8eb6ec45 0,transparent
 .app{height:100vh;min-height:0;max-width:none;width:100%}.page{min-height:0}.layout{min-height:0;max-height:none}.apps,.right,.news{min-height:0}.notice-list{min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#b9d6eb44 transparent}.news{display:flex;flex-direction:column}.panel-heading{flex-shrink:0}.carousel{height:clamp(205px,30vh,280px)}.art{width:135px;height:130px}.art-card{width:92px;height:105px}.slide-copy{padding-top:21px}.windows-shell .top{display:none}.windows-shell .page{padding-top:24px}.toast{max-width:80%;text-align:center}.top{min-height:68px}
 @media(max-height:740px){.page{padding-top:18px;padding-bottom:16px}.heading{margin-bottom:14px}.carousel{height:205px}.panel-heading{padding-top:17px;padding-bottom:17px}.notice{padding:13px 0}.foot{height:36px}.top{height:68px}.tile-grid:has(>.tile:only-child){padding-top:0}.tile-grid>.tile:only-child{height:190px}.tile-grid>.tile:only-child .jelly-icon{width:88px;height:88px;border-radius:26px}}
 @media(max-width:720px){body{overflow:auto}.app{height:auto;min-height:100vh}.layout{min-height:0}.news{min-height:270px}.apps{min-height:310px}}
+/* Readability pass: deep enough glass to keep text crisp without losing the glass surface. */
+:root{--text:#f4f8ff;--sub:#c3d5e7}
+body{color:#f4f8ff}
+body:before{background:radial-gradient(ellipse at 8% 8%,#7088b8 0,transparent 42%),radial-gradient(ellipse at 96% 14%,#7378a8 0,transparent 38%),radial-gradient(ellipse at 68% 100%,#497f82 0,transparent 45%),linear-gradient(120deg,#3b4d6d,#323f5b 58%,#31525a)}
+.ambient{opacity:.2}
+.heading h1{color:#f8fbff;text-shadow:0 2px 10px #0b1c2c55}
+.heading>span{color:#d4e3f0}
+.glass{background:linear-gradient(125deg,#173049e0,#142941d6 48%,#173b48cf);border-color:#b7dfee4a;box-shadow:inset 0 1px 0 #e5f8ff40,0 18px 45px #06172645,0 2px 6px #0617262e}
+.glass:before{box-shadow:inset 0 0 22px #d1f1ff0a}
+.panel-title h2{color:#f3f8ff;text-shadow:0 1px 2px #05152266;font-weight:500}
+.mini-count{color:#c6d4e2}.mini-count b{color:#e3f1f6}
+.apps-toolbar{color:#c6d7e6}.tile strong{color:#f4f9ff;text-shadow:0 1px 2px #05152266}.tile small{color:#bfd0e1}
+.app-bottom{color:#c2d3e1;border-color:#d1e8f31f}.app-bottom i{background:#a2ebd8}
+.slide .tag{color:#c3d4e6}.slide h3{color:#f5f9ff;text-shadow:0 1px 3px #05152266}.slide p{color:#d0deea}.slide button{color:#bdf4e9}
+.notice-text small{color:#c1d3e4}.notice-text strong{color:#eef7ff;text-shadow:0 1px 2px #05152255}.notice-date{color:#bfd1e1}.chevron{color:#c3d5e5}.notice p{color:#d1dfeb}
+.notice-icon{color:#d5efff}
+.foot{color:#c1d1e0}
+.titlebar-brand strong{color:#f6fbff}.brand-caption{color:#d0e4f4}
 @media(prefers-reduced-motion:reduce){body{transition:none}}

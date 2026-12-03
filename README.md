@@ -108,7 +108,7 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 业务页面继续随 Web 发布更新。Windows 与 macOS 安装包统一由 GitHub Actions 构建并发布到 GitHub，下载地址统一使用 `ghfast.top` 镜像前缀。
 
 - **统一构建**：GitHub Actions 同时构建 Windows x64 与 macOS arm64/x64，三路成功后发布同一个 GitHub Release。
-- **镜像下载**：更新清单内的 EXE/DMG/ZIP 地址统一改写为 `https://ghfast.top/https://github.com/...`，客户端 `feedUrl` 也使用镜像地址。
+- **多源更新中心**：点击“检查客户端更新”打开独立窗口，实时探测 `ghfast.top`、`gh.inkchills.cn`、`github.tbap.top`、`github.ikgy.top`、`gh.sixyin.com`、`gh.dpik.top` 和 GitHub 官方直连（固定最后）。源列表按每页 4 个分页；支持自动选延迟最低源或手动指定，选择结果持久化，并同时作用于清单与安装包下载。
 - Gitee 不参与构建、版本或自动更新；客户端不包含任何发布令牌。
 - Artifacts 使用 `upload-artifact@v7` 单文件上传，直接下载 EXE/DMG，不再额外套 ZIP。
 - 所有平台只在用户点击“下载更新”后传输安装包；检查时默认选中“稍后”，关闭提示不下载。
@@ -117,7 +117,7 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 - 正式签名 Mac 保留原生更新安装路径，同样需要用户确认下载与安装。
 - 启动后及每四小时后台检查只提醒，不下载安装包。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
-GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像地址在 [update-source.json](update-source.json) 与发布脚本中统一配置。详见 [客户端更新说明](docs/client-updates.md)。当前会话尚未触发远端工作流，也未生成新的线上镜像 Release。
+GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [update-source.json](update-source.json) 中统一配置。线上最新 Release 已更新到 v0.2.27，`ghfast.top` 的 Windows 清单可读取；本次多源更新中心改动仍需重新运行工作流发布新版本。
 
 ## 验证与打包
 

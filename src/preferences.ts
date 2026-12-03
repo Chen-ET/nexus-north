@@ -3,13 +3,22 @@ import path from 'node:path'
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface WindowState { bounds: Rect; maximized: boolean }
 export type CloseBehavior = 'tray' | 'exit'
-export interface Preferences { window?: WindowState; closeBehavior?: CloseBehavior; desktopNotificationsEnabled?: boolean }
+export type UpdateSourceMode = 'auto' | 'manual'
+export interface Preferences {
+  window?: WindowState
+  closeBehavior?: CloseBehavior
+  desktopNotificationsEnabled?: boolean
+  updateSourceMode?: UpdateSourceMode
+  updateSourceId?: string
+}
 export function readPreferences(file: string): Preferences {
   try {
     const raw = JSON.parse(readFileSync(file, 'utf8'))
     const preferences: Preferences = {}
     if (typeof raw.desktopNotificationsEnabled === 'boolean') preferences.desktopNotificationsEnabled = raw.desktopNotificationsEnabled
     if (raw.closeBehavior === 'tray' || raw.closeBehavior === 'exit') preferences.closeBehavior = raw.closeBehavior
+    if (raw.updateSourceMode === 'auto' || raw.updateSourceMode === 'manual') preferences.updateSourceMode = raw.updateSourceMode
+    if (typeof raw.updateSourceId === 'string' && /^[a-z0-9-]{1,40}$/.test(raw.updateSourceId)) preferences.updateSourceId = raw.updateSourceId
     const b = raw.window?.bounds
     if (b && ['x', 'y', 'width', 'height'].every(k => Number.isFinite(b[k])) && b.width > 0 && b.height > 0) {
       preferences.window = { bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, maximized: raw.window.maximized === true }

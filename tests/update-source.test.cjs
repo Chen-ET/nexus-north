@@ -7,6 +7,7 @@ test('Windows 与 macOS 共用 GitHub Release，并通过 ghfast.top 镜像下�
   assert.equal(source.windows,undefined)
   assert.equal(source.primary,undefined)
   assert.equal(source.downloadMirror,'https://ghfast.top/')
+  assert.deepEqual(source.mirrors.map(mirror=>mirror.id),['ghfast','inkchills','tbap','ikgy','sixyin','dpik'])
   assert.equal(source.feedUrl,'https://ghfast.top/https://github.com/Chen-ET/nexus-north-releases/releases/latest/download/')
   assert.equal(source.repository,'Chen-ET/nexus-north-releases')
 })

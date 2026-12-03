@@ -1,6 +1,8 @@
 import { app, BrowserWindow, WebContentsView, screen, Menu, Tray, nativeImage, dialog, shell, session, net, Notification, protocol, ipcMain } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { confirmUpdateInstall } from './update-install'
+import { buildUpdateSources, fastestSource, parseUpdateVersion, type UpdateSourceDefinition, type UpdateSourceProbe } from './update-sources'
+import { MirrorProvider } from './mirror-provider'
 import { readPreferences, writePreferences, restoreBounds, closeAction, type Preferences } from './preferences'
 import { RotatingLogger } from './logger'
 import { connectionProblem, statusPage } from './connection'
@@ -43,6 +45,7 @@ let versionTimer: NodeJS.Timeout | undefined
 let updateReady = false
 let installPromptBusy = false
 let updateBusy = false
+let manualUpdateCheckPending = false
 let updateDownloading = false
 let updatePercent = 0
 let installedMacSigned = false
@@ -52,6 +55,9 @@ let dmgNotice: Notification | undefined
 let dmgPromptBusy = false
 let updateAvailableVersion = ''
 let lastUpdateNoticeVersion = ''
+let updateCenterWindow: BrowserWindow | undefined
+let selectedUpdateSource: UpdateSourceDefinition | undefined
+let probeCache: { at: number; probes: UpdateSourceProbe[] } | undefined
 let updateNotice: Notification | undefined
 let webCheckBusy = false
 let shellTimer: NodeJS.Timeout | undefined
@@ -498,25 +504,75 @@ function announceAvailableUpdate(version: string): void {
   updateNotice?.close()
   const notice = new Notification({ title: BRAND.name, body: `发现客户端新版本 ${version}，点击后可选择是否下载。`, icon: path.join(app.getAppPath(), BRAND.icon) })
   updateNotice = notice
-  notice.on('click', () => { showMain(); void checkShellUpdate(true) })
+  notice.on('click', () => { showMain(); void openUpdateCenter() })
   notice.on('close', () => { if (updateNotice === notice) updateNotice = undefined })
   notice.show()
 }
-function configureUpdateSource(): void {
-  autoUpdater.setFeedURL({ provider: 'generic', url: config.shellUpdateUrl })
+function updateSources(): UpdateSourceDefinition[] {
+  try {
+    const source = JSON.parse(readFileSync(path.join(app.getAppPath(), 'update-source.json'), 'utf8')) as {
+      repository?: string; mirrors?: Array<{ id: string; label: string; prefix: string }>
+    }
+    if (typeof source.repository === 'string' && Array.isArray(source.mirrors)) return buildUpdateSources(source.repository, source.mirrors)
+  } catch (error) { log(`更新源配置读取失败: ${String(error)}`) }
+  return buildUpdateSources('Chen-ET/nexus-north-releases', [])
 }
-async function checkShellUpdate(manual = false): Promise<void> {
+function applyUpdateSource(source: UpdateSourceDefinition): void {
+  selectedUpdateSource = source
+  autoUpdater.setFeedURL({
+    provider: 'custom', updateProvider: MirrorProvider, feedUrl: source.feed, prefix: source.prefix
+  } as Parameters<typeof autoUpdater.setFeedURL>[0])
+}
+function configureUpdateSource(): void {
+  applyUpdateSource(updateSources()[0])
+}
+async function probeSource(source: UpdateSourceDefinition): Promise<UpdateSourceProbe> {
+  const metadata = process.platform === 'darwin' ? 'latest-mac.yml' : 'latest.yml'
+  const started = Date.now()
+  try {
+    const response = await net.fetch(source.feed + metadata, { cache: 'no-store', signal: AbortSignal.timeout(7000) })
+    const latencyMs = Date.now() - started
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const version = parseUpdateVersion(await response.text())
+    if (!version) throw new Error('清单缺少版本号')
+    return { id: source.id, label: source.label, official: source.official, feed: source.feed, ok: true, latencyMs, version }
+  } catch (error) {
+    return { id: source.id, label: source.label, official: source.official, feed: source.feed, ok: false, latencyMs: Date.now() - started, error: String(error).slice(0, 120) }
+  }
+}
+async function probeUpdateSources(force = false): Promise<UpdateSourceProbe[]> {
+  if (!force && probeCache && Date.now() - probeCache.at < 30000) return probeCache.probes
+  const probes = await Promise.all(updateSources().map(probeSource))
+  probeCache = { at: Date.now(), probes }
+  return probes
+}
+async function chooseUpdateSource(preferredId?: string): Promise<UpdateSourceDefinition> {
+  const sources = updateSources()
+  const saved = preferences.updateSourceMode === 'manual' ? sources.find(source => source.id === preferences.updateSourceId) : undefined
+  if (preferredId) return sources.find(source => source.id === preferredId) || sources[0]
+  if (saved) return saved
+  const probes = await probeUpdateSources()
+  const fastest = fastestSource(probes)
+  return sources.find(source => source.id === fastest?.id) || sources[0]
+}
+async function checkShellUpdate(manual = false, sourceId?: string): Promise<void> {
   if (!app.isPackaged || !config.shellUpdateUrl) {
     if (manual) await dialog.showMessageBox({ message: '客户端更新尚未启用。', detail: '请使用已配置更新源的安装版；开发模式不执行安装包更新。' })
     return
   }
   if (updateReady) { if (manual) await installShellUpdate(); return }
   if (updateBusy || updateDownloading) {
-    if (manual) await dialog.showMessageBox({ message: updateDownloading ? `正在下载客户端更新（${Math.floor(updatePercent)}%）` : '正在检查客户端更新，请稍候。' })
+    if (manual && updateBusy && !updateDownloading) {
+      manualUpdateCheckPending = true
+      return
+    }
+    if (manual) await dialog.showMessageBox({ message: `正在下载客户端更新（${Math.floor(updatePercent)}%）` })
     return
   }
   updateBusy = true
   try {
+    const source = await chooseUpdateSource(sourceId)
+    applyUpdateSource(source)
     const result = await autoUpdater.checkForUpdates()
     if (!result?.isUpdateAvailable) {
       updateAvailableVersion = ''; updateNotice?.close(); refreshTrayMenu()
@@ -551,8 +607,14 @@ async function checkShellUpdate(manual = false): Promise<void> {
     if (!manual) announceAvailableUpdate(result.updateInfo.version)
   } catch (error) {
     log(`客户端更新检查失败: ${String(error)}`)
-    if (manual) await dialog.showMessageBox({ type: 'warning', message: '暂时无法检查客户端更新', detail: '请检查网络，并确认公开下载仓库已成功发布更新。首次发布前或下载地址不可访问时会出现此提示。' })
-  } finally { updateBusy = false }
+    if (manual) await dialog.showMessageBox({ type: 'warning', message: '暂时无法检查客户端更新', detail: `请检查网络或更换更新源。\n当前源：${selectedUpdateSource?.label || config.shellUpdateUrl}\n${String(error).slice(0, 300)}` })
+  } finally {
+    updateBusy = false
+    if (manualUpdateCheckPending && !quitting) {
+      manualUpdateCheckPending = false
+      setTimeout(() => { void checkShellUpdate(true) }, 150)
+    }
+  }
 }
 function setupUpdater(): void {
   if (!app.isPackaged || !config.shellUpdateUrl) return
@@ -603,6 +665,58 @@ function showSettingsMenu(): void {
   const [width] = mainWindow.getContentSize()
   buildApplicationMenu().popup({ window: mainWindow, x: Math.max(8, width - 360), y: process.platform === 'win32' ? 32 : 50 })
 }
+async function openUpdateCenter(): Promise<void> {
+  if (!mainWindow) return
+  if (!updateCenterWindow || updateCenterWindow.isDestroyed()) {
+    updateCenterWindow = new BrowserWindow({
+      width: 700, height: 610, parent: mainWindow, modal: false, frame: false, resizable: false,
+      minimizable: false, maximizable: false, fullscreenable: false, show: false, backgroundColor: '#0d1f32',
+      webPreferences: {
+        nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+        partition: 'persist:nexus-north', preload: path.join(__dirname, 'update-preload.cjs')
+      }
+    })
+    updateCenterWindow.setMenu(null)
+    updateCenterWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    updateCenterWindow.once('ready-to-show', () => updateCenterWindow?.show())
+    updateCenterWindow.on('closed', () => { updateCenterWindow = undefined })
+    await updateCenterWindow.loadURL('desktop://update/')
+  }
+  updateCenterWindow.show()
+  updateCenterWindow.focus()
+}
+function setupUpdateCenterIpc(): void {
+  const fromCenter = (event: Electron.IpcMainInvokeEvent) => Boolean(updateCenterWindow && !updateCenterWindow.isDestroyed() && event.sender === updateCenterWindow.webContents)
+  ipcMain.handle('update-center:probe', async event => {
+    if (!fromCenter(event)) return null
+    const probes = await probeUpdateSources(true)
+    return {
+      currentVersion: app.getVersion(), platform: process.platform, probes,
+      recommendedId: fastestSource(probes)?.id,
+      mode: preferences.updateSourceMode || 'auto',
+      selectedId: preferences.updateSourceId
+    }
+  })
+  ipcMain.handle('update-center:run', async (event, input: unknown) => {
+    if (!fromCenter(event) || !input || typeof input !== 'object') return false
+    const { mode, sourceId } = input as { mode?: unknown; sourceId?: unknown }
+    if (mode !== 'auto' && mode !== 'manual') return false
+    const source = updateSources().find(item => item.id === sourceId)
+    if (!source) return false
+    preferences.updateSourceMode = mode
+    preferences.updateSourceId = source.id
+    savePreferences()
+    updateCenterWindow?.close()
+    setTimeout(() => { void checkShellUpdate(true, source.id) }, 180)
+    return true
+  })
+  ipcMain.handle('update-center:close', event => { if (fromCenter(event)) updateCenterWindow?.close() })
+}
+function afterMenuClose(action: () => void): void {
+  // Native menus close on the next turn; opening a modal dialog synchronously
+  // can make the first click appear to do nothing on Windows.
+  setTimeout(action, 120)
+}
 function buildApplicationMenu(): Menu {
   return Menu.buildFromTemplate([
     { label: '进入工作台', click: () => { showMain(); loadSite() } }, { label: '公司首页', click: () => { showMain(); loadHome() } },
@@ -611,9 +725,9 @@ function buildApplicationMenu(): Menu {
     { label: '桌面业务通知', type: 'checkbox', checked: preferences.desktopNotificationsEnabled !== false, click: item => {
       preferences.desktopNotificationsEnabled = item.checked; savePreferences(); refreshTrayMenu()
     } },
-    { label: '检查 Web 更新', click: () => { void checkWebVersion(true) } },
-    { label: updateAvailableVersion ? `检查客户端更新（${updateAvailableVersion}）` : '检查客户端更新', click: () => { void checkShellUpdate(true) } },
-    { label: '安装已下载的更新', click: () => { void installShellUpdate() } },
+    { label: '检查 Web 更新', click: () => afterMenuClose(() => { void checkWebVersion(true) }) },
+    { label: updateAvailableVersion ? `检查客户端更新（${updateAvailableVersion}）` : '检查客户端更新', click: () => afterMenuClose(() => { void openUpdateCenter() }) },
+    { label: '安装已下载的更新', click: () => afterMenuClose(() => { void installShellUpdate() }) },
     { label: '打开日志目录', click: () => { void shell.openPath(app.getPath('logs')) } },
     { label: '关闭窗口时', submenu: [
       { label: '每次询问', type: 'radio', checked: !preferences.closeBehavior, click: () => { delete preferences.closeBehavior; savePreferences(); refreshTrayMenu() } },
@@ -657,6 +771,13 @@ async function start(): Promise<void> {
       const contentType = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8'
       return new Response(readFileSync(path.join(app.getAppPath(), 'home', file)), { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } })
     }
+    if (local.hostname === 'update') {
+      const files: Record<string, string> = { '/': 'update.html', '/update.css': 'update.css', '/update.js': 'update.js' }
+      const file = files[local.pathname] || ''
+      if (!file) return new Response('', { status: 404 })
+      const contentType = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8'
+      return new Response(readFileSync(path.join(app.getAppPath(), 'home', file)), { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } })
+    }
     if (local.hostname === 'workspace-nav' && (local.pathname === '/' || local.pathname === '/workspace')) {
       const mode = process.platform === 'win32' ? 'titlebar' : 'floating'
       const workspace = local.pathname === '/workspace' ? ' workspace' : ''
@@ -668,6 +789,7 @@ async function start(): Promise<void> {
   })
   setupSession()
   setupNotificationBridge()
+  setupUpdateCenterIpc()
   if (!smoke) await completeStartup(presentStartup())
   const primary = screen.getPrimaryDisplay().workArea
   const bounds = restoreBounds(preferences.window?.bounds, screen.getAllDisplays().map(display => display.workArea), primary)
@@ -751,6 +873,24 @@ async function start(): Promise<void> {
     if (process.argv.includes('--smoke-home')) {
       const { smokeHome } = await import('./smoke-home')
       await smokeHome(mainWindow, page(), process.env.NEXUS_HOME_SCREENSHOT_DIR)
+      if (process.argv.includes('--smoke-update-center')) {
+        await openUpdateCenter()
+        await new Promise(resolve => setTimeout(resolve, 9000))
+        const snapshot = await updateCenterWindow!.webContents.executeJavaScript(`(async () => {
+          const first = { rows: document.querySelectorAll('.source-row').length, page: document.querySelector('#page-label').textContent }
+          document.querySelector('#next-page').click()
+          await new Promise(resolve => setTimeout(resolve, 120))
+          return {
+            ...first,
+            officialLast: document.querySelector('.source-row:last-child .official')?.textContent === '官方',
+            currentVersion: document.querySelector('#current-version').textContent,
+            runEnabled: !document.querySelector('#run').disabled,
+            latencies: [...document.querySelectorAll('.latency')].map(node => node.textContent)
+          }
+        })()`)
+        log(`UPDATE_CENTER_SMOKE ${JSON.stringify(snapshot)}`)
+        if (snapshot.rows < 4 || !snapshot.officialLast) throw new Error('更新中心源列表不完整')
+      }
     }
     if (dingLogin) {
       const contents = page()
@@ -823,6 +963,7 @@ function startSingleInstance(attempt = 0): void {
   app.on('second-instance', recoverMain)
   app.on('before-quit', () => {
     quitting = true
+    updateCenterWindow?.close()
     closeSplash(); dmgAbort?.abort(); dmgNotice?.close(); updateNotice?.close(); resetNotificationContext(null); saveWindow()
     if (saveTimer) clearTimeout(saveTimer); if (startupTimer) clearInterval(startupTimer); if (startupDelay) clearTimeout(startupDelay)
     hideWorkspaceNavigation(); endLoading(); if (pageView && !pageView.webContents.isDestroyed()) pageView.webContents.close(); pageView = undefined; if (versionTimer) clearInterval(versionTimer); if (shellTimer) clearInterval(shellTimer)

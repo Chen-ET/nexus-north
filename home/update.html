@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src desktop:; script-src desktop:; img-src desktop: data:; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="dark">
+  <title>客户端更新</title>
+  <link rel="stylesheet" href="desktop://update/update.css">
+  <script src="desktop://update/update.js" defer></script>
+</head>
+<body>
+  <header class="titlebar">
+    <div><span class="logo">N</span><strong>客户端更新</strong></div>
+    <button class="close" id="close" aria-label="关闭">×</button>
+  </header>
+  <main>
+    <section class="hero">
+      <div>
+        <span class="eyebrow">NEXUS NORTH · UPDATE CENTER</span>
+        <h1>检查更新</h1>
+        <p>选择更新源，或让客户端自动选择当前延迟最低的可用站点。</p>
+      </div>
+      <div class="version"><small>当前版本</small><strong id="current-version">—</strong><span id="platform">—</span></div>
+    </section>
+
+    <section class="source-card auto-card" id="auto-card">
+      <label>
+        <input type="radio" name="source" id="auto-source" value="auto">
+        <span class="radio"></span>
+        <span class="source-copy"><strong>自动选择</strong><small>优先选择延迟最低的可用更新源</small></span>
+        <span class="recommend" id="recommend">推荐</span>
+      </label>
+    </section>
+
+    <div class="source-heading"><span>更新源</span><span>实时延迟 / 可用版本</span></div>
+    <section class="source-list" id="source-list" aria-live="polite">
+      <div class="skeleton"><span></span><div><i></i><i></i></div></div>
+      <div class="skeleton"><span></span><div><i></i><i></i></div></div>
+      <div class="skeleton"><span></span><div><i></i><i></i></div></div>
+      <div class="skeleton"><span></span><div><i></i><i></i></div></div>
+    </section>
+    <nav class="pager" id="pager" aria-label="更新源分页">
+      <button id="prev-page" type="button" aria-label="上一页">‹</button>
+      <span id="page-label">1 / 1</span>
+      <button id="next-page" type="button" aria-label="下一页">›</button>
+    </nav>
+
+    <p class="hint" id="hint">正在探测更新源，请稍候…</p>
+    <footer>
+      <button class="secondary" id="refresh" type="button">重新探测</button>
+      <button class="primary" id="run" type="button" disabled>检查并下载更新</button>
+    </footer>
+  </main>
+</body>
+</html>

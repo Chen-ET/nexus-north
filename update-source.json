@@ -1,6 +1,14 @@
 {
   "repository": "Chen-ET/nexus-north-releases",
   "downloadMirror": "https://ghfast.top/",
+  "mirrors": [
+    { "id": "ghfast", "label": "ghfast.top", "prefix": "https://ghfast.top/" },
+    { "id": "inkchills", "label": "gh.inkchills.cn", "prefix": "https://gh.inkchills.cn/" },
+    { "id": "tbap", "label": "github.tbap.top", "prefix": "https://github.tbap.top/" },
+    { "id": "ikgy", "label": "github.ikgy.top", "prefix": "https://github.ikgy.top/" },
+    { "id": "sixyin", "label": "gh.sixyin.com", "prefix": "https://gh.sixyin.com/" },
+    { "id": "dpik", "label": "gh.dpik.top", "prefix": "https://gh.dpik.top/" }
+  ],
   "feedUrl": "https://ghfast.top/https://github.com/Chen-ET/nexus-north-releases/releases/latest/download/",
   "releasePage": "https://github.com/Chen-ET/nexus-north-releases/releases/latest"
 }
