@@ -1,5 +1,3 @@
-if (navigator.userAgent.includes('Windows')) document.body.classList.add('windows-titlebar')
-
 const starField = document.querySelector('.star-field')
 for (let index = 0; index < 85; index += 1) {
   const star = document.createElement('i')
@@ -43,6 +41,10 @@ window.updateStartupProgress = value => {
   currentStarLabel.textContent = progress >= 100 ? '北斗已连 · 准备完成' : `${starNames[starIndex]} · 正在启程`
   statusLabel.textContent = progress >= 100 ? '工作空间已准备就绪' : progress >= 85 ? '正在完成最后准备' : progress >= 55 ? '正在加载本地工作导航' : progress >= 25 ? '正在准备工作台连接' : '正在建立安全运行环境'
   screen.classList.toggle('completed', progress >= 100)
+}
+
+window.fadeStartupOut = () => {
+  screen.classList.add('fade-out')
 }
 
 window.updateStartupProgress(0)

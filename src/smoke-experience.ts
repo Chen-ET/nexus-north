@@ -5,7 +5,9 @@ import assert from 'node:assert/strict'
 import { readPreferences } from './preferences'
 
 export async function runExperienceSmoke(win: BrowserWindow, hooks: {
+  contents: Electron.WebContents
   setSite: (url: string) => void
+  loadHome: () => void
   loadSite: () => void
   hasLoading: () => boolean
   saveWindow: () => void
@@ -14,7 +16,7 @@ export async function runExperienceSmoke(win: BrowserWindow, hooks: {
   const server = createServer((request, response) => {
     setTimeout(() => {
       response.writeHead(request.url === '/fail' ? 503 : 200, { 'Content-Type': 'text/html; charset=utf-8' })
-      response.end('<title>FixtureReady</title><p>Local connection fixture</p>')
+      response.end('<title>FixtureReady</title><div id="fixed-header" style="position:fixed;top:0;left:0;width:100%;height:40px">Fixed header</div><p>Local connection fixture</p>')
     }, 150)
   })
   server.listen(0, '127.0.0.1')
@@ -24,29 +26,50 @@ export async function runExperienceSmoke(win: BrowserWindow, hooks: {
   const root = `http://127.0.0.1:${address.port}`
   try {
     hooks.setSite(root + '/')
-    const started = once(win.webContents, 'did-start-navigation')
-    const loaded = once(win.webContents, 'did-finish-load')
+    const started = once(hooks.contents, 'did-start-navigation')
+    const loaded = once(hooks.contents, 'did-finish-load')
     hooks.loadSite()
     await started
     assert.equal(hooks.hasLoading(), true, '连接期间显示加载层')
     await loaded
     assert.equal(hooks.hasLoading(), false, '加载成功后移除加载层')
-    assert.equal(await win.webContents.executeJavaScript('document.title'), 'FixtureReady')
+    assert.equal(await hooks.contents.executeJavaScript('document.title'), 'FixtureReady')
+    if (process.platform === 'win32') {
+      const fixedTop = await hooks.contents.executeJavaScript(`document.querySelector('#fixed-header').getBoundingClientRect().top`)
+      assert.equal(fixedTop, 0, '业务页固定页头保留原始坐标')
+      const businessView = win.contentView.children.find(view => 'webContents' in view && (view as Electron.WebContentsView).webContents === hooks.contents)
+      assert.ok(businessView)
+      assert.equal(businessView.getBounds().y, 32, '完整业务视图在标题栏下方独立布局')
+    }
     hooks.setSite(root + '/fail')
     const failure = new Promise<void>(resolve => {
       const listener = () => {
-        if (win.webContents.getURL() === 'desktop://offline/') { win.webContents.removeListener('did-finish-load', listener); resolve() }
+        if (hooks.contents.getURL() === 'desktop://offline/') { hooks.contents.removeListener('did-finish-load', listener); resolve() }
       }
-      win.webContents.on('did-finish-load', listener)
+      hooks.contents.on('did-finish-load', listener)
     })
     hooks.loadSite()
     await failure
-    assert.equal(await win.webContents.executeJavaScript('document.title'), '工作台服务暂时异常')
+    assert.equal(await hooks.contents.executeJavaScript('document.title'), '工作台服务暂时异常')
     hooks.setSite(root + '/')
-    const recovered = once(win.webContents, 'did-finish-load')
-    await win.webContents.executeJavaScript("document.querySelector('a[href=\"desktop://action/retry\"]').click(); true")
+    const recovered = once(hooks.contents, 'did-finish-load')
+    await hooks.contents.executeJavaScript("document.querySelector('a[href=\"desktop://action/retry\"]').click(); true")
     await recovered
-    assert.equal(await win.webContents.executeJavaScript('document.title'), 'FixtureReady', '点击重试成功恢复')
+    assert.equal(await hooks.contents.executeJavaScript('document.title'), 'FixtureReady', '点击重试成功恢复')
+    const homeLoaded = once(hooks.contents, 'did-finish-load')
+    hooks.loadHome()
+    await homeLoaded
+    const workspaceLoaded = once(hooks.contents, 'did-finish-load')
+    await hooks.contents.executeJavaScript(`location.hash = 'top'; document.querySelector('.function-tile').click(); true`)
+    await workspaceLoaded
+    assert.equal(await hooks.contents.executeJavaScript('document.title'), 'FixtureReady', '带锚点的首页入口仍能进入工作台')
+    const nav = win.contentView.children.find(view => 'webContents' in view && (view as Electron.WebContentsView).webContents.getURL() === 'desktop://workspace-nav/workspace') as Electron.WebContentsView | undefined
+    assert.ok(nav, '工作台显示客户端退出入口')
+    if (nav.webContents.isLoading()) await once(nav.webContents, 'did-finish-load')
+    const returned = once(hooks.contents, 'did-finish-load')
+    await nav.webContents.executeJavaScript(`document.querySelector('.exit-workspace').click(); true`)
+    await returned
+    assert.equal(hooks.contents.getURL(), 'desktop://home/', '标题栏退出返回本地首页')
     hooks.saveWindow()
     const persisted = readPreferences(hooks.preferencesFile)
     assert.ok(persisted.window?.bounds.width)

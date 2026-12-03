@@ -1,4 +1,4 @@
-if (navigator.userAgent.includes('Windows')) document.body.classList.add('windows-titlebar')
+requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add('page-ready')))
 
 const carousel = document.querySelector('#carousel')
 const slides = [...document.querySelectorAll('.carousel-slide')]

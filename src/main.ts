@@ -20,7 +20,19 @@ app.setPath('userData', profileDirectory)
 const smoke = !app.isPackaged && process.argv.includes('--smoke-test')
 if (smoke) app.setPath('userData', path.join(app.getPath('temp'), `nexus-north-smoke-${process.pid}`))
 protocol.registerSchemesAsPrivileged([{ scheme: 'desktop', privileges: { standard: true, secure: true } }])
+let pageView: WebContentsView | undefined
+function page(win?: BrowserWindow): Electron.WebContents {
+  if ((!win || win === mainWindow) && pageView) return pageView.webContents
+  return (win ?? mainWindow!).webContents
+}
+function layoutPage(): void {
+  if (!mainWindow || !pageView) return
+  const [width, height] = mainWindow.getContentSize()
+  const top = process.platform === 'win32' ? 32 : 0
+  pageView.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) })
+}
 let mainWindow: BrowserWindow | undefined
+let splashWindow: BrowserWindow | undefined
 let tray: Tray | undefined
 let quitting = false
 let config: DesktopConfig
@@ -53,8 +65,11 @@ let startupTimer: NodeJS.Timeout | undefined
 let startupDelay: NodeJS.Timeout | undefined
 let startupAnimationStarted = 0
 let startupProgress = 0
+let startupPace = 1
+let startupNextPaceAt = 0
 let startupReady = false
 let startupFinished = false
+let homeReady = false
 let problem = connectionProblem('UNKNOWN')
 let closePending = false
 const notificationGate = new NotificationGate()
@@ -68,7 +83,7 @@ function resetNotificationContext(scope: string | null): void {
 }
 function setupNotificationBridge(): void {
   const allowed = (event: Electron.IpcMainInvokeEvent) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return false
+    if (!mainWindow || event.sender !== page() || event.senderFrame !== page().mainFrame) return false
     try { return new URL(event.senderFrame.url).origin === new URL(config.siteUrl).origin } catch { return false }
   }
   ipcMain.handle('desktop:context', (event, scope: unknown) => {
@@ -81,7 +96,7 @@ function setupNotificationBridge(): void {
     const message = notificationGate.accept(payload)
     if (!message) return false
     if (smoke && process.argv.includes('--smoke-notifications')) {
-      mainWindow?.webContents.send('desktop:navigate', { scope: message.scope, route: message.route, id: message.id })
+      pageView?.webContents.send('desktop:navigate', { scope: message.scope, route: message.route, id: message.id })
       return true
     }
     if (preferences.desktopNotificationsEnabled === false) return true
@@ -93,7 +108,7 @@ function setupNotificationBridge(): void {
     note.on('click', () => {
       showMain()
       if (notificationGate.getContext() === message.scope && mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('desktop:navigate', { scope: message.scope, route: message.route, id: message.id })
+        page().send('desktop:navigate', { scope: message.scope, route: message.route, id: message.id })
       }
     })
     note.show()
@@ -103,7 +118,10 @@ function setupNotificationBridge(): void {
 
 function log(message: string): void { if (logger) logger.write(message); else console.log(message) }
 function focused(): BrowserWindow | undefined { return BrowserWindow.getFocusedWindow() ?? mainWindow }
-function showMain(): void { if (mainWindow?.isMinimized()) mainWindow.restore(); mainWindow?.show(); mainWindow?.focus() }
+function showMain(): void {
+  if (!smoke && !homeReady) { if (splashWindow && !splashWindow.isDestroyed()) splashWindow.show(); return }
+  if (mainWindow?.isMinimized()) mainWindow.restore(); mainWindow?.show(); mainWindow?.focus()
+}
 function savePreferences(): void {
   try { if (preferencesFile) writePreferences(preferencesFile, preferences) } catch (error) { log(`保存偏好失败: ${String(error)}`) }
 }
@@ -165,7 +183,7 @@ function beginLoading(): void {
   void view.webContents.loadURL('desktop://loading/').catch(error => {
     if (loadingView === view) log(`加载状态页失败: ${error.message}`)
   })
-  connectionTimer = setTimeout(() => { mainWindow?.webContents.stop(); showFailure('TIMEOUT') }, 30000)
+  connectionTimer = setTimeout(() => { pageView?.webContents.stop(); showFailure('TIMEOUT') }, 30000)
 }
 async function requestClose(): Promise<void> {
   if (!mainWindow || closePending) return
@@ -186,41 +204,74 @@ async function requestClose(): Promise<void> {
     if (selected === 'tray' && tray) mainWindow.hide(); else app.quit()
   } finally { closePending = false }
 }
+function closeSplash(): void {
+  const splash = splashWindow
+  splashWindow = undefined
+  if (splash && !splash.isDestroyed()) splash.close()
+}
 function sendStartupProgress(value: number): void {
-  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.getURL() !== 'desktop://startup/') return
-  void mainWindow.webContents.executeJavaScript(`window.updateStartupProgress?.(${Math.max(0, Math.min(100, value))})`).catch(() => {})
+  if (!splashWindow || splashWindow.isDestroyed() || splashWindow.webContents.getURL() !== 'desktop://startup/') return
+  void splashWindow.webContents.executeJavaScript(`window.updateStartupProgress?.(${Math.max(0, Math.min(100, value))})`).catch(() => {})
 }
 function updateStartupProgress(): void {
   if (!startupAnimationStarted || startupFinished) return
   const elapsed = Date.now() - startupAnimationStarted
-  if (elapsed < 7000) {
-    const target = Math.min(99.5, elapsed / 7000 * 100)
-    const catchUp = Math.max(0, target - startupProgress) * 0.22
-    startupProgress = Math.min(target, startupProgress + catchUp + 0.12 + Math.random() * 0.3)
+  if (elapsed < 4000) {
+    if (elapsed >= startupNextPaceAt) {
+      startupPace = 0.45 + Math.random() * 1.55
+      startupNextPaceAt = elapsed + 220 + Math.random() * 580
+    }
+    const ratio = elapsed / 4000
+    const target = Math.min(99.5, ratio * 100)
+    const catchUpRate = ratio > 0.86 ? 0.34 : 0.08 + startupPace * 0.08
+    const catchUp = Math.max(0, target - startupProgress) * catchUpRate
+    const jitter = (0.05 + Math.random() * 0.22) * startupPace
+    const ceiling = Math.max(startupProgress, Math.min(99.5, target + startupPace * 4))
+    startupProgress = Math.min(ceiling, startupProgress + catchUp + jitter)
   } else if (startupReady) startupProgress = 100
-  else startupProgress = Math.min(99, startupProgress + Math.random() * 0.15)
+  else startupProgress = Math.min(99, startupProgress + Math.random() * 0.12)
   sendStartupProgress(startupProgress)
 }
 async function presentStartup(): Promise<void> {
-  if (!mainWindow) return
-  if (process.platform === 'win32') showWorkspaceNavigation(false)
   try {
-    await mainWindow.loadURL('desktop://startup/')
+    const display = screen.getPrimaryDisplay().workArea
+    const displayRatio = display.width / display.height
+    const splashHeight = Math.round(Math.min(500, Math.max(400, 800 / displayRatio)))
+    const splashWidth = Math.round(splashHeight * displayRatio)
+    splashWindow = new BrowserWindow({
+      width: splashWidth, height: splashHeight, center: true, show: false, frame: false,
+      resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
+      alwaysOnTop: true, skipTaskbar: true, backgroundColor: '#060e19',
+      webPreferences: { nodeIntegration: false, sandbox: true, contextIsolation: true, webSecurity: true, partition: 'persist:nexus-north' }
+    })
+    const splash = splashWindow
+    splash.once('ready-to-show', () => splash.show())
+    splash.on('closed', () => { if (splashWindow === splash) splashWindow = undefined })
+    splash.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    await splash.loadURL('desktop://startup/')
     startupAnimationStarted = Date.now()
+    startupPace = 0.45 + Math.random() * 1.55
+    startupNextPaceAt = 220 + Math.random() * 580
     startupTimer = setInterval(updateStartupProgress, 100)
     updateStartupProgress()
-  } catch (error) { log(`启动页加载失败: ${String(error)}`); loadHome() }
+  } catch (error) { log(`启动页加载失败: ${String(error)}`); closeSplash(); loadHome() }
 }
 async function completeStartup(presentation: Promise<void>): Promise<void> {
   await presentation
   if (startupFinished || quitting) return
+  if (!app.isPackaged && process.argv.includes('--smoke-startup') && mainWindow) throw new Error('启动动画期间不应创建主窗口')
   startupReady = true
-  const remaining = Math.max(0, 7000 - (Date.now() - startupAnimationStarted))
-  startupDelay = setTimeout(() => {
-    startupProgress = 100
-    sendStartupProgress(100)
-    startupDelay = setTimeout(() => { startupFinished = true; loadHome() }, 700)
-  }, remaining)
+  const remaining = Math.max(0, 4000 - (Date.now() - startupAnimationStarted))
+  await new Promise<void>(resolve => {
+    startupDelay = setTimeout(() => {
+      startupProgress = 100
+      sendStartupProgress(100)
+      startupDelay = setTimeout(() => {
+        if (splashWindow && !splashWindow.isDestroyed()) void splashWindow.webContents.executeJavaScript('window.fadeStartupOut?.()').catch(() => {})
+        startupDelay = setTimeout(() => { startupFinished = true; resolve() }, 300)
+      }, 500)
+    }, remaining)
+  })
 }
 function loadHome(): void {
   if (!mainWindow) return
@@ -232,12 +283,24 @@ function loadHome(): void {
   hideWorkspaceNavigation()
   if (process.platform === 'win32') showWorkspaceNavigation(false)
   failedUrl = ''
-  void mainWindow.loadURL('desktop://home/').catch(error => log(`首页加载失败: ${error.message}`))
+  homeReady = false
+  void page().loadURL('desktop://home/').then(async () => {
+    await page().executeJavaScript('document.fonts.ready.then(() => true)')
+    homeReady = true
+    if (preferences.window?.maximized && !mainWindow!.isMaximized()) mainWindow!.maximize()
+    showMain()
+    closeSplash()
+    if (!app.isPackaged && process.argv.includes('--smoke-startup')) {
+      if (!mainWindow!.isVisible() || splashWindow || !pageView || pageView.getBounds().y !== (process.platform === 'win32' ? 32 : 0)) throw new Error('主窗口切换或内容区域错误')
+      log(`STARTUP_SMOKE_OK noMainDuringSplash=true elapsed=${Date.now() - startupAnimationStarted} contentY=${pageView.getBounds().y}`)
+      app.quit()
+    }
+  }).catch(error => { log(`首页加载失败: ${error.message}`); if (!app.isPackaged && process.argv.includes('--smoke-startup')) app.exit(1) })
 }
 function loadSite(): void {
   if (!mainWindow) return
   failedUrl = ''
-  void mainWindow.loadURL(config.siteUrl).catch(error => log(`站点加载失败: ${error.message}`))
+  void page().loadURL(config.siteUrl).catch(error => log(`站点加载失败: ${error.message}`))
 }
 async function external(url: string): Promise<void> {
   if (!isExternalUrl(url)) return
@@ -252,7 +315,7 @@ function attachWindow(win: BrowserWindow): void {
   win.setTitle(BRAND.name)
   if (process.platform !== 'darwin') win.setIcon(path.join(app.getAppPath(), BRAND.icon))
   if (process.platform === 'win32') win.setAppDetails({ appId: BRAND.appId, appIconPath: path.join(app.getAppPath(), BRAND.windowsIcon), relaunchDisplayName: BRAND.name })
-  const contents = win.webContents
+  const contents = page(win)
   contents.on('page-title-updated', event => { event.preventDefault(); win.setTitle(BRAND.name) })
   contents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return
@@ -273,7 +336,8 @@ function attachWindow(win: BrowserWindow): void {
     if (win === mainWindow && url.startsWith('desktop://action/')) {
       event.preventDefault()
       const current = contents.getURL()
-      if (url === 'desktop://action/workspace' && current === 'desktop://home/') loadSite()
+      const isHome = current === 'desktop://home/' || current.startsWith('desktop://home/#')
+      if (url === 'desktop://action/workspace' && isHome) loadSite()
       else if (current === 'desktop://offline/') {
         if (url === 'desktop://action/retry') loadSite()
         else if (url === 'desktop://action/home') loadHome()
@@ -312,7 +376,7 @@ function showFailure(code: number | string): void {
   hideWorkspaceNavigation()
   if (process.platform === 'win32') showWorkspaceNavigation(false)
   failedUrl = config.siteUrl
-  if (mainWindow && !mainWindow.isDestroyed()) void mainWindow.loadURL('desktop://offline/').catch(error => log(error.message))
+  if (mainWindow && !mainWindow.isDestroyed()) void page().loadURL('desktop://offline/').catch(error => log(error.message))
 }
 function setupSession(): void {
   const ses = session.fromPartition('persist:nexus-north')
@@ -368,7 +432,7 @@ async function checkWebVersion(manual = false): Promise<void> {
         type: 'info', message: 'Web 已发布新版本', detail: `版本：${data.version}\n请先保存编辑内容、完成上传和生成任务，再刷新。`,
         buttons: ['稍后', '刷新页面'], defaultId: 0, cancelId: 0
       })
-      if (result.response === 1) { lastVersion = data.version; focused()?.webContents.reloadIgnoringCache() }
+      if (result.response === 1) { lastVersion = data.version; page(focused()).reloadIgnoringCache() }
     } else if (manual) await dialog.showMessageBox({ message: '未检测到 Web 版本变化。', detail: `当前检测基线：${lastVersion}` })
   } catch (error) {
     log(`Web 版本检测失败: ${String(error)}`)
@@ -518,7 +582,7 @@ function makeTray(): void {
 function refreshTrayMenu(): void {
   tray?.setContextMenu(Menu.buildFromTemplate([
     { label: '进入工作台', click: () => { showMain(); loadSite() } }, { label: '公司首页', click: () => { showMain(); loadHome() } },
-    { label: '刷新页面', click: () => { showMain(); if (failedUrl) loadSite(); else mainWindow?.reload() } },
+    { label: '刷新页面', click: () => { showMain(); if (failedUrl) loadSite(); else pageView?.webContents.reload() } },
     { type: 'separator' },
     { label: '桌面业务通知', type: 'checkbox', checked: preferences.desktopNotificationsEnabled !== false, click: item => {
       preferences.desktopNotificationsEnabled = item.checked; savePreferences(); refreshTrayMenu()
@@ -580,10 +644,11 @@ async function start(): Promise<void> {
   })
   setupSession()
   setupNotificationBridge()
+  if (!smoke) await completeStartup(presentStartup())
   const primary = screen.getPrimaryDisplay().workArea
   const bounds = restoreBounds(preferences.window?.bounds, screen.getAllDisplays().map(display => display.workArea), primary)
   mainWindow = new BrowserWindow({
-    ...bounds, title: BRAND.name, minWidth: Math.min(1000, bounds.width), minHeight: Math.min(680, bounds.height), show: false,
+    ...bounds, title: BRAND.name, minWidth: Math.min(1000, bounds.width), minHeight: Math.min(680, bounds.height), show: false, backgroundColor: '#f4f6f8', 
     icon: path.join(app.getAppPath(), BRAND.icon),
     ...(process.platform === 'win32' ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#ffffff', symbolColor: '#12263f', height: 32 } } : {}),
     webPreferences: {
@@ -592,26 +657,32 @@ async function start(): Promise<void> {
       preload: path.join(__dirname, 'preload.cjs'), additionalArguments: [`--nexus-origin=${new URL(config.siteUrl).origin}`]
     }
   })
+  pageView = new WebContentsView({ webPreferences: {
+    nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+    partition: 'persist:nexus-north', backgroundThrottling: false,
+    preload: path.join(__dirname, 'preload.cjs'), additionalArguments: [`--nexus-origin=${new URL(config.siteUrl).origin}`]
+  } })
+  mainWindow.contentView.addChildView(pageView)
+  layoutPage()
   attachWindow(mainWindow)
-  if (preferences.window?.maximized) mainWindow.maximize()
   mainWindow.on('resize', scheduleSave)
   mainWindow.on('move', scheduleSave)
   mainWindow.on('maximize', scheduleSave)
   mainWindow.on('unmaximize', scheduleSave)
-  mainWindow.on('resize', () => { positionWorkspaceNavigation(); if (loadingView && mainWindow) { const [width, height] = mainWindow.getContentSize(); const top = process.platform === 'win32' ? 32 : 0; loadingView.setBounds({ x: 0, y: top, width, height: height - top }) } })
-  mainWindow.once('ready-to-show', () => mainWindow?.show())
-  mainWindow.webContents.on('did-start-navigation', (_event, url, inPlace, isMainFrame) => {
+  mainWindow.on('resize', () => { layoutPage(); positionWorkspaceNavigation(); if (loadingView && mainWindow) { const [width, height] = mainWindow.getContentSize(); const top = process.platform === 'win32' ? 32 : 0; loadingView.setBounds({ x: 0, y: top, width, height: height - top }) } })
+  mainWindow.once('ready-to-show', () => { if (smoke || homeReady) mainWindow?.show() })
+  page().on('did-start-navigation', (_event, url, inPlace, isMainFrame) => {
     if (isMainFrame && !inPlace) resetNotificationContext(null)
     if (isMainFrame && !inPlace && isInternalNavigation(url, config)) { beginLoading(); showWorkspaceNavigation() }
     else if (isMainFrame && !inPlace) { if (process.platform === 'win32') showWorkspaceNavigation(false); else hideWorkspaceNavigation() }
   })
-  mainWindow.webContents.on('did-navigate', (_event, url, responseCode) => {
+  page().on('did-navigate', (_event, url, responseCode) => {
     if (isInternalNavigation(url, config) && responseCode >= 400) showFailure(responseCode)
   })
-  mainWindow.webContents.on('did-finish-load', () => {
+  page().on('did-finish-load', () => {
     endLoading()
   })
-  mainWindow.webContents.on('did-fail-load', (_event, code, _description, url, isMainFrame) => {
+  page().on('did-fail-load', (_event, code, _description, url, isMainFrame) => {
     if (isMainFrame && code !== -3 && !url.startsWith('desktop:')) showFailure(code)
   })
   mainWindow.on('close', event => {
@@ -622,17 +693,16 @@ async function start(): Promise<void> {
   Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([
     { role: 'appMenu', label: BRAND.name }, { role: 'editMenu' }, { role: 'windowMenu' }
   ]) : null)
-  const startupPresentation = smoke ? Promise.resolve() : presentStartup()
   if (smoke) {
     if (process.argv.includes('--smoke-notifications')) {
       const timeout = setTimeout(() => { closeFixture?.(); log('NOTIFICATION_SMOKE_TIMEOUT'); app.exit(1) }, 15000)
       const verified = new Promise<void>((resolve, reject) => {
-        mainWindow!.webContents.on('page-title-updated', (_event, title) => {
+        page().on('page-title-updated', (_event, title) => {
           if (title === 'BRIDGE_OK') resolve()
           if (title.startsWith('BRIDGE_FAIL:')) reject(new Error(title))
         })
       })
-      await mainWindow.loadURL(config.siteUrl)
+      await page().loadURL(config.siteUrl)
       await verified
       clearTimeout(timeout); closeFixture?.()
       log('NOTIFICATION_SMOKE_OK preload=true channelFilter=true accountIsolation=true deduplication=true navigation=true')
@@ -644,7 +714,7 @@ async function start(): Promise<void> {
       const { runExperienceSmoke } = await import('./smoke-experience')
       await runExperienceSmoke(mainWindow, {
         setSite: url => { config.siteUrl = url; config.allowedOrigins = [new URL(url).origin] },
-        loadSite, hasLoading: () => Boolean(loadingView), saveWindow, preferencesFile
+        contents: page(), loadHome, loadSite, hasLoading: () => Boolean(loadingView), saveWindow, preferencesFile
       })
       clearTimeout(timeout)
       app.quit()
@@ -653,9 +723,9 @@ async function start(): Promise<void> {
     const dingLogin = process.argv.includes('--smoke-dingtalk')
     const online = dingLogin || process.argv.includes('--smoke-site')
     const timeout = setTimeout(() => { log('SMOKE_TIMEOUT'); app.exit(1) }, 45000)
-    await mainWindow.loadURL(online ? config.siteUrl : 'desktop://home/')
+    await page().loadURL(online ? config.siteUrl : 'desktop://home/')
     if (dingLogin) {
-      const contents = mainWindow.webContents
+      const contents = page()
       const authorizedPage = new Promise<void>(resolve => {
         const loaded = () => {
           if (new URL(contents.getURL()).origin === 'https://login.dingtalk.com') {
@@ -677,7 +747,7 @@ async function start(): Promise<void> {
       })`)
       await authorizedPage
     }
-    const result = await mainWindow.webContents.executeJavaScript('({ title: document.title, url: location.href, node: typeof require, isolated: typeof process })')
+    const result = await page().executeJavaScript('({ title: document.title, url: location.href, node: typeof require, isolated: typeof process })')
     const validPage = dingLogin ? new URL(result.url).origin === 'https://login.dingtalk.com' : online ? isTrustedUrl(result.url, config) : result.url === 'desktop://home/' && result.title.includes('工作导航')
     if (dingLogin) result.url = new URL(result.url).origin + new URL(result.url).pathname
     const invalidMenu = process.platform !== 'darwin' && (Menu.getApplicationMenu() !== null || mainWindow.isMenuBarVisible())
@@ -692,26 +762,49 @@ async function start(): Promise<void> {
     return
   }
   try { makeTray() } catch (error) { log(`托盘初始化失败，关闭窗口将退出应用: ${String(error)}`) }
-  mainWindow.show()
   if (config.webVersionUrl) {
     await checkWebVersion()
     versionTimer = setInterval(() => void checkWebVersion(), config.webVersionIntervalSeconds * 1000)
     versionTimer.unref()
   }
   setupUpdater()
-  void completeStartup(startupPresentation).catch(startupFailure)
+  loadHome()
 }
 function startupFailure(error: unknown): void {
   log(String(error))
   if (!smoke) dialog.showErrorBox('客户端启动失败', String(error))
   app.exit(1)
 }
-function startSingleInstance(): void {
-  if (!app.requestSingleInstanceLock()) { app.quit(); return }
-  app.on('second-instance', showMain)
-  app.on('before-quit', () => { quitting = true; dmgAbort?.abort(); dmgNotice?.close(); updateNotice?.close(); resetNotificationContext(null); saveWindow(); if (saveTimer) clearTimeout(saveTimer); if (startupTimer) clearInterval(startupTimer); if (startupDelay) clearTimeout(startupDelay); hideWorkspaceNavigation(); endLoading(); if (versionTimer) clearInterval(versionTimer); if (shellTimer) clearInterval(shellTimer); tray?.destroy() })
+function recoverMain(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (splashWindow && !splashWindow.isDestroyed() && !startupFinished) splashWindow.show()
+    else showMain()
+    return
+  }
+  if (splashWindow && !splashWindow.isDestroyed()) { splashWindow.show(); return }
+  quitting = true
+  app.quit()
+  setTimeout(() => app.exit(0), 200)
+}
+function startSingleInstance(attempt = 0): void {
+  if (!app.requestSingleInstanceLock()) {
+    if (attempt < 8) setTimeout(() => startSingleInstance(attempt + 1), 250)
+    else app.quit()
+    return
+  }
+  app.on('second-instance', recoverMain)
+  app.on('before-quit', () => {
+    quitting = true
+    closeSplash(); dmgAbort?.abort(); dmgNotice?.close(); updateNotice?.close(); resetNotificationContext(null); saveWindow()
+    if (saveTimer) clearTimeout(saveTimer); if (startupTimer) clearInterval(startupTimer); if (startupDelay) clearTimeout(startupDelay)
+    hideWorkspaceNavigation(); endLoading(); if (pageView && !pageView.webContents.isDestroyed()) pageView.webContents.close(); pageView = undefined; if (versionTimer) clearInterval(versionTimer); if (shellTimer) clearInterval(shellTimer)
+    tray?.destroy(); tray = undefined
+    const watchdog = setTimeout(() => app.exit(0), 1800)
+    watchdog.unref()
+  })
+  app.on('will-quit', () => { closeSplash(); tray?.destroy(); tray = undefined })
   app.on('window-all-closed', () => { if (!tray) app.quit() })
-  app.on('activate', showMain)
+  app.on('activate', recoverMain)
   void app.whenReady().then(start).catch(startupFailure)
 }
 if (process.platform === 'darwin' && app.isPackaged) {
