@@ -1,6 +1,5 @@
 import { app, BrowserWindow, WebContentsView, screen, Menu, Tray, nativeImage, dialog, shell, session, net, Notification, protocol, ipcMain } from 'electron'
 import { autoUpdater } from 'electron-updater'
-import { GiteeProvider } from './gitee-provider'
 import { confirmUpdateInstall } from './update-install'
 import { readPreferences, writePreferences, restoreBounds, closeAction, type Preferences } from './preferences'
 import { RotatingLogger } from './logger'
@@ -504,14 +503,7 @@ function announceAvailableUpdate(version: string): void {
   notice.show()
 }
 function configureUpdateSource(): void {
-  const source = JSON.parse(readFileSync(path.join(app.getAppPath(), 'update-source.json'), 'utf8')) as {
-    windows?: { provider: string; repository: string }; feedUrl: string
-  }
-  if (process.platform === 'win32' && config.shellUpdateUrl === source.feedUrl && source.windows?.provider === 'gitee') {
-    autoUpdater.setFeedURL({ provider: 'custom', updateProvider: GiteeProvider, repository: source.windows.repository } as Parameters<typeof autoUpdater.setFeedURL>[0])
-  } else {
-    autoUpdater.setFeedURL({ provider: 'generic', url: config.shellUpdateUrl })
-  }
+  autoUpdater.setFeedURL({ provider: 'generic', url: config.shellUpdateUrl })
 }
 async function checkShellUpdate(manual = false): Promise<void> {
   if (!app.isPackaged || !config.shellUpdateUrl) {

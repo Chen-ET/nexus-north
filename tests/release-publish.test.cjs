@@ -15,10 +15,11 @@ function fixture(t, missing = false) {
   delete process.env.GITHUB_STEP_SUMMARY
   const entry = name => ({ url: name, size: 100, sha512: 'test-hash' })
   const documents = [
+    { version, files: [entry(`nexus-north-${version}-x64-setup.exe`)] },
     { version, files: [entry(`nexus-north-${version}-mac-arm64.zip`), entry(`nexus-north-${version}-mac-arm64.dmg`)] },
     { version, files: [entry(`nexus-north-${version}-mac-x64.zip`), entry(`nexus-north-${version}-mac-x64.dmg`)] }
   ]
-  const fragments = ['macos-arm64.yml', 'macos-x64.yml'].map((name, index) => ({ id: index + 1, name }))
+  const fragments = ['windows.yml', 'macos-arm64.yml', 'macos-x64.yml'].map((name, index) => ({ id: index + 1, name }))
   let assets = [...fragments, ...documents.flatMap(document => document.files.map((file, index) => ({ id: 10 + index, name: file.url, size: file.size })))]
   if (missing) assets = assets.filter(asset => !asset.name.endsWith('mac-x64.zip'))
   const uploaded = new Map()
@@ -39,8 +40,8 @@ function fixture(t, missing = false) {
     }
     assert.equal(url.hostname, 'api.github.com')
     if (options.method === 'PATCH') {
-      assert.equal(uploaded.size, 1)
-      assert.equal(deleted.length, 2)
+      assert.equal(uploaded.size, 2)
+      assert.equal(deleted.length, 3)
       assert.equal(JSON.parse(options.body).draft, false)
       published = true
       return json({ html_url: `https://github.com/${repository}/releases/tag/v${version}` })
@@ -62,9 +63,9 @@ function fixture(t, missing = false) {
 }
 test('空下载仓库返回初始化 README 指引，不自动创建公开提交', async t => {
   const originalFetch = global.fetch
-  const keys = ['RELEASES_TOKEN', 'PUBLISH_UPDATE', 'BUILD_MACOS', 'GITHUB_REF_NAME', 'SOURCE_DEFAULT_BRANCH', 'GITHUB_REPOSITORY', 'GITHUB_RUN_NUMBER', 'REQUESTED_VERSION', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY']
+  const keys = ['RELEASES_TOKEN', 'PUBLISH_UPDATE', 'BUILD_WINDOWS', 'BUILD_MACOS', 'GITHUB_REF_NAME', 'SOURCE_DEFAULT_BRANCH', 'GITHUB_REPOSITORY', 'GITHUB_RUN_NUMBER', 'REQUESTED_VERSION', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY']
   const original = Object.fromEntries(keys.map(key => [key, process.env[key]]))
-  Object.assign(process.env, { RELEASES_TOKEN: 'test-only-token', PUBLISH_UPDATE: 'true', BUILD_MACOS: 'true', GITHUB_REF_NAME: 'master', SOURCE_DEFAULT_BRANCH: 'master', GITHUB_REPOSITORY: 'Chen-ET/nexus-north', GITHUB_RUN_NUMBER: '99', REQUESTED_VERSION: '' })
+  Object.assign(process.env, { RELEASES_TOKEN: 'test-only-token', PUBLISH_UPDATE: 'true', BUILD_WINDOWS: 'true', BUILD_MACOS: 'true', GITHUB_REF_NAME: 'master', SOURCE_DEFAULT_BRANCH: 'master', GITHUB_REPOSITORY: 'Chen-ET/nexus-north', GITHUB_RUN_NUMBER: '99', REQUESTED_VERSION: '' })
   delete process.env.GITHUB_OUTPUT; delete process.env.GITHUB_STEP_SUMMARY
   global.fetch = async (url, options) => {
     assert.equal(options.method, 'GET')
@@ -84,8 +85,9 @@ test('全部安装文件就绪后合并双架构元数据，再将草稿变为�
   const mac = state.uploaded.get('latest-mac.yml')
   assert.equal(mac.files.length, 4)
   assert.equal(mac.macSigned, false)
-  assert.ok(mac.files.every(file => file.url.includes(`/releases/download/v${version}/`)))
-  assert.equal(state.uploaded.has('latest.yml'), false)
+  assert.ok(mac.files.every(file => file.url.startsWith(`https://ghfast.top/https://github.com/${repository}/releases/download/v${version}/`)))
+  assert.equal(state.uploaded.get('latest.yml').files.length, 1)
+  assert.ok(state.uploaded.get('latest.yml').files[0].url.startsWith('https://ghfast.top/https://github.com/'))
 })
 test('安装文件缺失时不公开半成品，也不上传更新描述', async t => {
   const state = fixture(t, true)

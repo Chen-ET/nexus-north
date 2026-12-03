@@ -1,59 +1,69 @@
-# 客户端更新：Windows 走 Gitee，macOS 走 GitHub
+# 客户端更新：GitHub Release + ghfast.top 镜像下载
 
-## 平台分工
+## 架构
 
-| 平台 | 构建 | 发布/更新源 |
-| --- | --- | --- |
-| Windows x64 | Gitee Go（Windows 主机构建） | `topdust/nexus-north-releases` |
-| macOS arm64/x64 | GitHub Actions | `Chen-ET/nexus-north-releases` |
+```text
+GitHub Actions
+  ├─ Windows x64 构建
+  └─ macOS arm64/x64 构建
+        ↓
+GitHub Release（真实文件）
+        ↓
+https://ghfast.top/ 镜像前缀
+        ↓
+Windows / macOS 客户端更新
+```
 
-两条发布链完全独立：
+- 构建、版本、更新清单统一由 GitHub Actions 完成。
+- Release 文件仍上传到 GitHub，但 `latest.yml`、`latest-mac.yml` 内的下载地址全部改写为 `https://ghfast.top/` 镜像地址。
+- 客户端更新源也使用镜像地址，不再访问 GitHub 原始下载地址。
+- Gitee 不再参与构建、版本或更新。
 
-- 不做跨平台镜像；
-- 不从 GitHub 向 Gitee 上传大附件；
-- 不做 Gitee/GitHub 自动回退；
-- Windows 与 macOS 的版本号各自递增。
+## 配置
 
-Windows 构建配置见 [Gitee Windows 构建与发布](gitee-windows-build.md)。
+[update-source.json](../update-source.json)：
 
-## Windows
+```json
+{
+  "repository": "Chen-ET/nexus-north-releases",
+  "downloadMirror": "https://ghfast.top/",
+  "feedUrl": "https://ghfast.top/https://github.com/Chen-ET/nexus-north-releases/releases/latest/download/",
+  "releasePage": "https://github.com/Chen-ET/nexus-north-releases/releases/latest"
+}
+```
 
-1. Gitee 流水线读取最新正式 Windows 版本并递增 patch。
-2. Windows 主机执行 `npm test` 和 `npm run dist:win`。
-3. `scripts/gitee-release.cjs pipeline` 创建/复用预览 Release，校验 EXE 的 SHA-512 后上传。
-4. 附件齐全后把版本改为正式 Release，描述中写入 Windows 更新清单。
-5. 客户端 Windows 只读取 Gitee 正式版本的 Windows 清单。
+`feedUrl` 是镜像前缀加 GitHub `latest/download/` 地址。electron-updater 会在其后追加 `latest.yml` 或 `latest-mac.yml`。
 
-Gitee 构建需要 `GITEE_TOKEN` 和一台已加入主机组的 Windows 主机。Gitee 托管云端 Linux 构建机不能直接生成 Windows NSIS 安装包。
+## 发布流程
 
-## macOS
+1. 运行 GitHub Actions `Build desktop packages`。
+2. `build_windows=true`、`build_macos=true`、`publish_update=true`。
+3. 三路构建全部成功后，合并更新清单。
+4. 清单内所有安装包 URL 改写为 `https://ghfast.top/https://github.com/...`。
+5. 发布 GitHub Release；客户端读取镜像清单并下载镜像文件。
 
-GitHub Actions 只构建 Windows 之外的另一分支：
+发布必须两个平台都成功，避免某个平台读到不完整版本。
 
-1. 只运行 macOS arm64/x64 矩阵。
-2. 上传 DMG/ZIP 到 GitHub 草稿 Release。
-3. 合并 `latest-mac.yml` 并公开 GitHub Release。
-4. 客户端 macOS 只读取 GitHub 的 `latest-mac.yml`。
+## 客户端行为
 
-GitHub 源码仓库需要 `RELEASES_TOKEN`。正式签名构建还需要 Apple 凭据。
+启动后及每四小时检查一次，只提醒不自动下载。
 
-## 客户端更新行为
+- Windows：确认后下载 EXE，完成后询问“立即安装 / 稍后”。
+- macOS：内测签名下载对应架构 DMG，校验长度和 SHA-512 后提示打开；正式签名使用原生更新路径。
 
-启动后及每四小时检查一次。检查只提醒，不自动下载。
+选择“稍后”不会在退出时自动安装，可从设置菜单再次安装。
 
-用户确认下载后：
+## 镜像风险与边界
 
-- Windows 原生更新；下载完成直接询问“立即安装 / 稍后”。
-- Mac 内测签名版本下载对应架构 DMG，校验长度和 SHA-512 后提示打开；正式签名版本使用原生更新路径。
+`ghfast.top` 是第三方 GitHub 加速服务，不是 GitHub 官方镜像：
 
-安装确认默认“稍后”，关闭对话框不会安装，退出应用也不会自动安装。选择稍后仍可从标题栏设置或托盘再次安装。
+- 可用性、速度、证书和重定向行为由该服务决定；
+- 如果镜像不可用，更新会失败；
+- 清单和安装包都经过同一镜像，客户端仍会校验清单中的 SHA-512，但无法防御同时篡改清单与文件的镜像；
+- 当前安装包未配置 Windows 代码签名，建议后续逐步启用代码签名。
 
-## 旧版本迁移
-
-旧版 Windows 客户端可能仍指向 GitHub 更新源。需要先安装一次包含平台分流配置的新 Windows 安装包，之后才会读取 Gitee。macOS 客户端继续使用 GitHub。
-
-旧版不能仅通过修改远端 URL 自动切换；必须安装新客户端。
+如镜像停服，需要修改 `update-source.json` 的 `downloadMirror` 和 `feedUrl`，重新发布客户端才能切换。
 
 ## 当前状态
 
-代码和本地测试已完成，但尚未推送代码、配置远端 Gitee 流水线变量或触发实际 Windows Gitee 构建。只有真实 Windows 主机完成一次构建、上传和 Gitee 正式发布，才能视为线上分发完成。
+本地代码和测试已完成。尚未触发 GitHub Actions，也没有生成新的线上 Release；只有工作流成功并确认镜像地址可访问后，镜像分发才视为生效。

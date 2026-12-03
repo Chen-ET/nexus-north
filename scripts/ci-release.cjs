@@ -7,6 +7,15 @@ const root = path.resolve(__dirname, '..')
 const source = require('../update-source.json')
 const repository = validateRepository(source.repository)
 const apiBase = `https://api.github.com/repos/${repository}`
+function applyDownloadMirror(metadata) {
+  if (!source.downloadMirror) return metadata
+  for (const file of metadata.files) {
+    if (!file.url.startsWith(`https://github.com/${repository}/releases/download/`)) throw new Error('Unexpected release download URL')
+    file.url = source.downloadMirror + file.url
+  }
+  if (metadata.path) metadata.path = source.downloadMirror + metadata.path
+  return metadata
+}
 function token() { if (!process.env.RELEASES_TOKEN) throw new Error('Configure RELEASES_TOKEN for the public download repository first'); return process.env.RELEASES_TOKEN }
 async function request(endpoint, method = 'GET', body, optional = false) {
   const response = await fetch(`${apiBase}${endpoint}`, {
@@ -60,7 +69,7 @@ async function prepare() {
   const publishing = process.env.PUBLISH_UPDATE === 'true'
   output('publish', String(publishing)); output('repository', repository)
   if (!publishing) { output('version', version); output('release_id', '0'); summary(`## Build ${version}\nInstaller-only Artifacts; publishing disabled.`); return }
-  if (process.env.BUILD_MACOS !== 'true') throw new Error('GitHub now publishes macOS only; disable publish_update for build-only runs')
+  if (process.env.BUILD_WINDOWS !== 'true' || process.env.BUILD_MACOS !== 'true') throw new Error('Publishing an update requires both Windows and macOS builds; disable publish_update for partial test builds')
   if (process.env.GITHUB_REF_NAME !== process.env.SOURCE_DEFAULT_BRANCH) throw new Error('Updates can only be published from the default branch')
   if (repository.toLowerCase() === (process.env.GITHUB_REPOSITORY || '').toLowerCase()) throw new Error('Use the separately approved public download repository')
   const repo = await request('')
@@ -114,27 +123,30 @@ async function publish() {
   const release = await draft(); const version = buildVersion()
   const assets = await request(`/releases/${release.id}/assets?per_page=100`)
   const fragments = []
-  for (const platform of ['macos-arm64', 'macos-x64']) {
+  for (const platform of ['windows', 'macos-arm64', 'macos-x64']) {
     const asset = assets.find(file => file.name === `${platform}.yml`)
     if (!asset) throw new Error(`Missing ${platform} metadata`)
     fragments.push({ asset, data: yaml.load(await download(asset)) })
   }
-  const mac = mergeMetadata(fragments.map(fragment => fragment.data), version, repository)
+  const windows = applyDownloadMirror(mergeMetadata([fragments[0].data], version, repository))
+  const mac = applyDownloadMirror(mergeMetadata(fragments.slice(1).map(fragment => fragment.data), version, repository))
   mac.macSigned = process.env.NEXUS_MAC_SIGN === '1'
   if (!mac.files.some(file => file.url.includes('-arm64.zip')) || !mac.files.some(file => file.url.includes('-x64.zip'))) throw new Error('Both Mac architectures are required')
-  for (const file of mac.files) {
-    const name = path.posix.basename(new URL(file.url).pathname)
+  for (const metadata of [windows, mac]) for (const file of metadata.files) {
+    const name = path.posix.basename(new URL(file.url.replace(source.downloadMirror, '')).pathname)
     const actual = assets.find(asset => asset.name === name)
     if (!actual || actual.size !== file.size) throw new Error(`Incomplete release asset: ${name}`)
   }
+  await upload(release, 'latest.yml', Buffer.from(yaml.dump(windows)))
   await upload(release, 'latest-mac.yml', Buffer.from(yaml.dump(mac)))
   for (const fragment of fragments) await request(`/releases/assets/${fragment.asset.id}`, 'DELETE')
-  const base = `https://github.com/${repository}/releases/download/v${version}`
+  const base = source.downloadMirror + `https://github.com/${repository}/releases/download/v${version}`
   const links = [
+    `[Windows x64 安装器](${base}/nexus-north-${version}-x64-setup.exe)`,
     `[Mac Apple Silicon 安装器](${base}/nexus-north-${version}-mac-arm64.dmg)`,
     `[Mac Intel 安装器](${base}/nexus-north-${version}-mac-x64.dmg)`
   ]
-  const notes = `## Nexus North ${version} (macOS)\n\n${links.map(link => '- ' + link).join('\n')}\n\nMac: ${mac.macSigned ? 'Developer ID 签名并公证。' : '本地 ad-hoc 签名的内测包，未进行 Apple 公证；自动安装需正式签名版本。'}\n\nWindows 版本由 Gitee 独立发布。客户端可点击“检查客户端更新”，更新不会强制重启未保存的工作。`
+  const notes = `## Nexus North ${version}\n\n${links.map(link => '- ' + link).join('\n')}\n\nMac: ${mac.macSigned ? 'Developer ID 签名并公证。' : '本地 ad-hoc 签名的内测包，未进行 Apple 公证；自动安装需正式签名版本。'}\n\n下载地址通过 ${source.downloadMirror} 镜像。客户端可点击“检查客户端更新”，更新不会强制重启未保存的工作。`
   const published = await request(`/releases/${release.id}`, 'PATCH', { draft: false, prerelease: false, make_latest: 'true', body: notes })
   summary(`${notes}\n\n[发布页面](${published.html_url})`)
   console.log(`Published ${published.html_url}`)

@@ -20,7 +20,6 @@
     "smoke:notifications": "npm run build && node scripts/run.cjs --smoke-test --smoke-notifications",
     "pack": "npm run build && electron-builder --config electron-builder.cjs --dir --win --x64",
     "dist:win": "npm run build && electron-builder --config electron-builder.cjs --win nsis --x64",
-    "release:gitee:windows": "node scripts/gitee-release.cjs pipeline",
     "dist:mac": "npm run build && electron-builder --config electron-builder.cjs --mac dmg zip --arm64 --x64 --config.directories.output=release/macos",
     "dist:mac:arm64": "npm run build && electron-builder --config electron-builder.cjs --mac dmg zip --arm64 --config.directories.output=release/macos-arm64",
     "dist:mac:x64": "npm run build && electron-builder --config electron-builder.cjs --mac dmg zip --x64 --config.directories.output=release/macos-x64",

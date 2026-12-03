@@ -105,11 +105,11 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 
 ## 客户端检查更新
 
-业务页面继续随 Web 发布更新。Windows 与 macOS 客户端安装包分别由 Gitee 和 GitHub Actions 独立构建、独立发布。
+业务页面继续随 Web 发布更新。Windows 与 macOS 安装包统一由 GitHub Actions 构建并发布到 GitHub，下载地址统一使用 `ghfast.top` 镜像前缀。
 
-- **平台分流发布**：Windows 只在 Gitee 构建并发布，macOS 只在 GitHub Actions 构建并发布；客户端不包含任何发布令牌。
-- Windows 客户端读取 Gitee 的 Windows Release 清单，macOS 客户端读取 GitHub 的 `latest-mac.yml`。不存在跨源回退或镜像转发。
-- 两个平台的版本号独立递增，互不等待；GitHub 工作流不再构建 Windows，也不再向 Gitee 上传附件。
+- **统一构建**：GitHub Actions 同时构建 Windows x64 与 macOS arm64/x64，三路成功后发布同一个 GitHub Release。
+- **镜像下载**：更新清单内的 EXE/DMG/ZIP 地址统一改写为 `https://ghfast.top/https://github.com/...`，客户端 `feedUrl` 也使用镜像地址。
+- Gitee 不参与构建、版本或自动更新；客户端不包含任何发布令牌。
 - Artifacts 使用 `upload-artifact@v7` 单文件上传，直接下载 EXE/DMG，不再额外套 ZIP。
 - 所有平台只在用户点击“下载更新”后传输安装包；检查时默认选中“稍后”，关闭提示不下载。
 - Windows 确认后下载 EXE，完成后直接弹出“更新下载完成，是否立即安装？”，提供稍后/立即安装；无需另点设置菜单。Mac 内测版本确认后下载对应架构 DMG，校验通过后提示打开，由用户按系统提示替换应用。
@@ -117,7 +117,7 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 - 正式签名 Mac 保留原生更新安装路径，同样需要用户确认下载与安装。
 - 启动后及每四小时后台检查只提醒，不下载安装包。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
-GitHub 源码仓库保留 `RELEASES_TOKEN`，仅用于 macOS 发布。Windows 发布使用 Gitee Go 流水线，需在 Gitee 流水线变量中配置 `GITEE_TOKEN`，并在 Windows 主机构建；具体步骤见 [Windows Gitee 发布](docs/gitee-windows-build.md) 和 [客户端更新说明](docs/client-updates.md)。当前会话未设置远端变量、推送代码或触发远端发布。
+GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像地址在 [update-source.json](update-source.json) 与发布脚本中统一配置。详见 [客户端更新说明](docs/client-updates.md)。当前会话尚未触发远端工作流，也未生成新的线上镜像 Release。
 
 ## 验证与打包
 
