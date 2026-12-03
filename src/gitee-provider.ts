@@ -3,19 +3,16 @@ import type { AppUpdater, UpdateInfo } from 'electron-updater'
 import type { CustomPublishOptions } from 'builder-util-runtime'
 
 export const MANIFEST_START = '<!-- nexus-update-v1:'
-export interface MirrorManifest { version: string; windows: UpdateInfo; mac: UpdateInfo & { macSigned?: boolean } }
+export interface MirrorManifest { version: string; windows: UpdateInfo }
 export function parseManifest(body: string): MirrorManifest | undefined {
   const encoded = body.match(/<!-- nexus-update-v1:([A-Za-z0-9+/=]+) -->/)?.[1]
   if (!encoded) return undefined
   const value = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8')) as MirrorManifest
-  if (!/^\d+\.\d+\.\d+$/.test(value.version)) throw new Error('Gitee 版本信息格式错误')
-  for (const info of [value.windows, value.mac]) {
-    if (!info || info.version !== value.version || !info.files?.length) throw new Error('Gitee 版本附件尚未齐全')
-    for (const file of info.files) {
-      const url = new URL(file.url)
-      if (url.protocol !== 'https:' || url.hostname !== 'gitee.com' || url.username || url.password || !/\.(exe|zip|dmg)$/.test(url.pathname)) throw new Error('Gitee 附件地址无效')
-      if (!Number.isSafeInteger(file.size) || file.size! <= 0 || Buffer.from(file.sha512 || '', 'base64').length !== 64) throw new Error('Gitee 附件缺少完整性信息')
-    }
+  if (!/^\d+\.\d+\.\d+$/.test(value.version) || !value.windows || value.windows.version !== value.version || !value.windows.files?.length) throw new Error('Gitee 版本信息格式错误')
+  for (const file of value.windows.files) {
+    const url = new URL(file.url)
+    if (url.protocol !== 'https:' || url.hostname !== 'gitee.com' || url.username || url.password || !/\.exe$/.test(url.pathname)) throw new Error('Gitee 附件地址无效')
+    if (!Number.isSafeInteger(file.size) || file.size! <= 0 || Buffer.from(file.sha512 || '', 'base64').length !== 64) throw new Error('Gitee 附件缺少完整性信息')
   }
   return value
 }
@@ -43,7 +40,8 @@ export class GiteeProvider extends Provider<UpdateInfo> {
       return manifest
     }).filter((value): value is MirrorManifest => Boolean(value)).sort((a, b) => compareStable(b.version, a.version))
     if (!ready.length) throw new Error('Gitee 暂无已验证完整版本')
-    return this.platform === 'darwin' ? ready[0].mac : ready[0].windows
+    if (this.platform !== 'win32') throw new Error('Gitee 仅用于 Windows 更新')
+    return ready[0].windows
   }
   resolveFiles(info: UpdateInfo) { return resolveFiles(info, new URL('https://gitee.com/')) }
 }

@@ -1,17 +1,9 @@
-name: Build desktop packages
+name: Build macOS packages
 on:
   workflow_dispatch:
     inputs:
-      build_windows:
-        description: Build Windows x64 installer
-        type: boolean
-        default: true
-      build_macos:
-        description: Build Apple Silicon and Intel macOS packages
-        type: boolean
-        default: true
       publish_update:
-        description: Publish to Gitee primary and GitHub backup (requires both platforms)
+        description: Publish macOS update to the GitHub backup repository
         type: boolean
         default: true
       release_version:
@@ -25,7 +17,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: macos-desktop-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   prepare:
@@ -42,68 +34,16 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Validate Gitee publishing credential
-        if: inputs.publish_update
-        run: node -e "if (!process.env.GITEE_TOKEN) throw new Error('Configure GitHub Secret GITEE_TOKEN before publishing')"
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
       - id: release
         run: node scripts/ci-release.cjs prepare
         env:
           RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           PUBLISH_UPDATE: ${{ inputs.publish_update }}
-          BUILD_WINDOWS: ${{ inputs.build_windows }}
-          BUILD_MACOS: ${{ inputs.build_macos }}
+          BUILD_MACOS: 'true'
           REQUESTED_VERSION: ${{ inputs.release_version }}
           SOURCE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      - run: npm run build
-        if: inputs.publish_update
-      - name: Prepare Gitee preview release
-        if: inputs.publish_update
-        continue-on-error: true
-        run: node scripts/gitee-release.cjs prepare
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          DESKTOP_RELEASE_VERSION: ${{ steps.release.outputs.version }}
-  windows:
-    needs: prepare
-    if: inputs.build_windows
-    runs-on: windows-latest
-    timeout-minutes: 45
-    env:
-      DESKTOP_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-      DESKTOP_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
-      - run: npm ci
-      - run: node scripts/ci-release.cjs stamp
-      - run: npm test
-      - run: npm run smoke:notifications
-      - run: npm run dist:win -- --publish never
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          path: release/nexus-north-${{ needs.prepare.outputs.version }}-x64-setup.exe
-          archive: false
-          if-no-files-found: error
-          retention-days: 7
-      - name: Upload verified Windows update assets to draft
-        if: needs.prepare.outputs.publish == 'true'
-        run: node scripts/ci-release.cjs upload windows
-        env:
-          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-      - name: Upload Windows installer to Gitee primary
-        if: needs.prepare.outputs.publish == 'true'
-        continue-on-error: true
-        run: node scripts/gitee-release.cjs upload windows
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
   macos:
     needs: prepare
-    if: inputs.build_macos
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -154,20 +94,14 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 7
-      - name: Upload verified macOS update assets to draft
+      - name: Upload verified macOS assets to draft
         if: needs.prepare.outputs.publish == 'true'
         run: node scripts/ci-release.cjs upload macos-${{ matrix.arch }}
         env:
           RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-      - name: Upload macOS packages to Gitee primary
-        if: needs.prepare.outputs.publish == 'true'
-        continue-on-error: true
-        run: node scripts/gitee-release.cjs upload macos-${{ matrix.arch }}
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
   publish:
-    needs: [prepare, windows, macos]
-    if: ${{ !cancelled() && needs.prepare.outputs.publish == 'true' && needs.windows.result == 'success' && needs.macos.result == 'success' }}
+    needs: [prepare, macos]
+    if: ${{ !cancelled() && needs.prepare.outputs.publish == 'true' && needs.macos.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -177,29 +111,10 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Merge update metadata and publish completed release
+      - name: Merge macOS metadata and publish GitHub release
         run: node scripts/ci-release.cjs publish
         env:
           RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           DESKTOP_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           DESKTOP_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
           NEXUS_MAC_SIGN: ${{ inputs.sign_macos && '1' || '0' }}
-  mirror_gitee:
-    needs: [prepare, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.prepare.outputs.publish == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm run build
-      - name: Complete Gitee release after platform uploads
-        run: node scripts/gitee-release.cjs publish
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          DESKTOP_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
