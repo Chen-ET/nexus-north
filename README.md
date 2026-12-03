@@ -98,18 +98,18 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 
 主窗口关闭后台定时器节流以便驻留轮询，但退出应用、电脑休眠或断网期间不能即时提醒；Windows 专注助手、通知权限也可能抑制弹窗。需要同时发布对应后端和 Web 前端，并安装 0.1.5 或以上客户端，普通浏览器不会查询桌面流或发送原生通知。详见 [部署与验收说明](docs/desktop-notifications.md)。
 
-## 外壳自动更新
+## 客户端检查更新
 
-业务发布与外壳更新是两条独立链路。
+业务页面继续随 Web 发布更新；客户端安装包通过 GitHub Actions 和独立公开下载仓库发布。
 
-1. 在 [工程配置](package.json) 中递增合法 SemVer 版本。
-2. 将 [安装器配置](electron-builder.cjs) 中 `publish.url` 的示例地址换成正式 HTTPS 更新目录，并设置 [运行配置](config/desktop.json) 的 `shellUpdateUrl`。
-3. 配置企业代码签名后构建正式安装包。
-4. 将安装器、对应 `.blockmap` 和 `latest.yml` 一起发布到更新目录。构建命令不会自动上传。
-5. 已安装应用启动后检查更新，此后每四小时检查；也可从托盘菜单手动检查。
-6. 发现外壳更新后后台下载；下载后通过托盘菜单明确选择重启安装。退出时不会自动安装，避免打断未保存工作。
+- [更新源](update-source.json) 配置为 `Chen-ET/nexus-north-releases`，客户端不包含 GitHub Token。
+- Run workflow 默认生成递增版本；三路构建完成后，合并并校验更新描述，再公开完整 Release。失败草稿不会成为更新源。
+- Artifacts 使用 `upload-artifact@v7` 单文件上传，直接下载 EXE/DMG，不再额外套 ZIP。
+- Windows 点击托盘“检查客户端更新”即可检查并下载，完成后由用户确认安装；不会强制重启未保存工作。
+- Mac 内测签名版本提供 DMG 下载入口；只有当前应用和新版本都正式签名时才启用自动下载、安装。
+- 启动后及每四小时自动检查。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
-当前 `shellUpdateUrl` 留空，更新功能处于关闭状态。示例发布地址不会被访问。不应把未签名试验包当作已完成正式签名发布的版本。
+需要先创建公开下载仓库并在源码仓库添加 `RELEASES_TOKEN` Secret，再通过 IDEA 推送本次配置和运行工作流。当前会话没有执行远端工作流修改、仓库创建或公开发布。一次性设置、旧版本启用方法见 [客户端更新说明](docs/client-updates.md)。
 
 ## 验证与打包
 

@@ -1,4 +1,6 @@
 import { readFileSync, existsSync } from 'node:fs'
+import path from 'node:path'
+const updateSource = JSON.parse(readFileSync(path.join(__dirname, '..', 'update-source.json'), 'utf8')) as { feedUrl: string }
 
 export interface DesktopConfig {
   siteUrl: string
@@ -32,7 +34,7 @@ export function parseConfig(raw: unknown, allowLocal = false): DesktopConfig {
   const authOrigins = [...new Set(auth.map(item => secureUrl(item).origin))]
   const webVersionUrl = typeof value.webVersionUrl === 'string' ? value.webVersionUrl : ''
   if (webVersionUrl && secureUrl(webVersionUrl, allowLocal).origin !== site.origin) throw new Error('webVersionUrl 必须与站点同源')
-  const shellUpdateUrl = typeof value.shellUpdateUrl === 'string' ? value.shellUpdateUrl : ''
+  const shellUpdateUrl = typeof value.shellUpdateUrl === 'string' ? value.shellUpdateUrl : updateSource.feedUrl
   if (shellUpdateUrl) secureUrl(shellUpdateUrl)
   const interval = Number(value.webVersionIntervalSeconds ?? 300)
   if (!Number.isFinite(interval) || interval < 60) throw new Error('版本检测间隔必须至少为 60 秒')

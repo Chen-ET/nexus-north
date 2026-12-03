@@ -40,10 +40,11 @@ npm run dist:mac:arm64 -- --publish never
 
 - Windows runner：生成 NSIS 安装器。
 - macOS runner：并行生成 arm64、x64 的 DMG 与 ZIP，并验证应用签名。
-- 构建结果上传为 Actions artifacts，不会自动发布 Release 或上传现有更新服务器。
-- `sign_macos` 默认关闭。开启时需在 GitHub Secrets 配置 `MAC_CSC_LINK`、`MAC_CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。
+- Artifacts 直接提供 Windows EXE 与 Mac DMG；Mac 更新 ZIP 只用于 Release 后台更新链路。
+- `publish_update` 默认开启，完整构建后会按工作流发布到独立公开下载仓库；需先配置 `RELEASES_TOKEN`，详见 [客户端更新说明](client-updates.md)。部分平台测试构建应关闭该选项。
+- `release_version` 留空时自动递增；`sign_macos` 默认关闭。开启签名时需在 GitHub Secrets 配置 `MAC_CSC_LINK`、`MAC_CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。
 
-当前仅写入了流程文件，未替用户推送仓库或执行远程 Actions；需要把本工程放入对应仓库后手动触发。
+本地文件已准备好，当前会话尚未推送远端 Actions 配置或执行真实公开发布。请审核配置后通过 IDEA 推送并在 GitHub 手动运行。
 
 ## 当前 Windows 环境的预览 ZIP
 

@@ -4,6 +4,5 @@
   "authOrigins": ["https://login.dingtalk.com"],
   "closeToTray": true,
   "webVersionUrl": "",
-  "webVersionIntervalSeconds": 300,
-  "shellUpdateUrl": ""
+  "webVersionIntervalSeconds": 300
 }

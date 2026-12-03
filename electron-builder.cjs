@@ -1,13 +1,15 @@
 const brand = require('./branding.json')
+const updates = require('./update-source.json')
 module.exports = {
   appId: brand.appId,
   productName: brand.name,
   executableName: brand.name,
   asar: true,
   directories: { output: 'release' },
-  files: ['dist/**/*', 'assets/app.png', 'assets/app.ico', 'assets/app.icns', 'assets/tray.png', 'assets/trayTemplate*.png', 'branding.json', 'package.json'],
+  files: ['dist/**/*', 'assets/app.png', 'assets/app.ico', 'assets/app.icns', 'assets/tray.png', 'assets/trayTemplate*.png', 'branding.json', 'update-source.json', 'package.json'],
   extraResources: [{ from: 'config/desktop.json', to: 'desktop.json' }],
-  publish: { provider: 'generic', url: 'https://updates.example.com/nexus-north/' },
+  publish: { provider: 'generic', url: updates.feedUrl },
+  extraMetadata: { nexusMacSigned: process.env.NEXUS_MAC_SIGN === '1' },
   win: { target: ['nsis'], icon: brand.windowsIcon, artifactName: 'nexus-north-${version}-${arch}-setup.${ext}' },
   mac: {
     target: ['dmg', 'zip'],

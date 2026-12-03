@@ -4,9 +4,11 @@ import { readPreferences, writePreferences, restoreBounds, closeAction, type Pre
 import { RotatingLogger } from './logger'
 import { connectionProblem, statusPage } from './connection'
 import { BRAND } from './branding'
+import { canDownloadUpdate, downloadPage } from './update-policy'
 import { NotificationGate } from './desktop-notifications'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
+import { readFileSync } from 'node:fs'
 import { loadConfig, isTrustedUrl, isInternalNavigation, isExternalUrl, type DesktopConfig } from './config'
 
 // Keep the existing profile directory while changing only the display name.
@@ -25,6 +27,9 @@ let lastVersion = ''
 let versionTimer: NodeJS.Timeout | undefined
 let updateReady = false
 let updateBusy = false
+let updateDownloading = false
+let updatePercent = 0
+let installedMacSigned = false
 let webCheckBusy = false
 let shellTimer: NodeJS.Timeout | undefined
 let logger: RotatingLogger | undefined
@@ -267,27 +272,52 @@ async function checkWebVersion(manual = false): Promise<void> {
 }
 async function checkShellUpdate(manual = false): Promise<void> {
   if (!app.isPackaged || !config.shellUpdateUrl) {
-    if (manual) await dialog.showMessageBox({ message: '外壳自动更新尚未启用。', detail: '需安装正式包，并配置 HTTPS 更新地址及签名发布产物。' })
+    if (manual) await dialog.showMessageBox({ message: '客户端更新尚未启用。', detail: '请使用已配置更新源的安装版；开发模式不执行安装包更新。' })
     return
   }
-  if (updateBusy) return
+  if (updateReady) { if (manual) await installShellUpdate(); return }
+  if (updateBusy || updateDownloading) {
+    if (manual) await dialog.showMessageBox({ message: updateDownloading ? `正在下载客户端更新（${Math.floor(updatePercent)}%）` : '正在检查客户端更新，请稍候。' })
+    return
+  }
   updateBusy = true
   try {
     const result = await autoUpdater.checkForUpdates()
-    if (manual) await dialog.showMessageBox({ message: result?.isUpdateAvailable ? '发现外壳更新，正在后台下载。' : '当前外壳已是最新版本。' })
+    if (!result?.isUpdateAvailable) {
+      if (manual) await dialog.showMessageBox({ message: '当前客户端已是最新版本。', detail: `当前版本：${app.getVersion()}` })
+      return
+    }
+    const signed = (result.updateInfo as typeof result.updateInfo & { macSigned?: boolean }).macSigned === true
+    if (!canDownloadUpdate(process.platform, installedMacSigned, signed)) {
+      if (manual) {
+        const answer = await dialog.showMessageBox({ message: `发现新版本 ${result.updateInfo.version}`, detail: '当前 Mac 应用或新版本采用内测签名，需要下载安装 DMG。正式签名版本可使用自动下载和安装。', buttons: ['打开安装包下载页', '稍后'], defaultId: 0, cancelId: 1 })
+        if (answer.response === 0) await shell.openExternal(downloadPage(config.shellUpdateUrl))
+      }
+      return
+    }
+    if (process.platform === 'darwin') {
+      updateDownloading = true
+      void autoUpdater.downloadUpdate().catch(error => { updateDownloading = false; log(`下载客户端更新失败: ${String(error)}`) })
+    }
+    if (result.downloadPromise) void result.downloadPromise.catch(error => { updateDownloading = false; log(`下载客户端更新失败: ${String(error)}`) })
+    if (manual) await dialog.showMessageBox({ message: `发现新版本 ${result.updateInfo.version}，正在后台下载。`, detail: '下载完成后会提示安装；不会自动重启或中断当前工作。' })
   } catch (error) {
-    log(`外壳更新检查失败: ${String(error)}`)
-    if (manual) await dialog.showMessageBox({ type: 'warning', message: '外壳更新检查失败', detail: String(error) })
+    log(`客户端更新检查失败: ${String(error)}`)
+    if (manual) await dialog.showMessageBox({ type: 'warning', message: '暂时无法检查客户端更新', detail: '请检查网络，并确认公开下载仓库已成功发布更新。首次发布前或下载地址不可访问时会出现此提示。' })
   } finally { updateBusy = false }
 }
 function setupUpdater(): void {
   if (!app.isPackaged || !config.shellUpdateUrl) return
+  try { installedMacSigned = JSON.parse(readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8')).nexusMacSigned === true } catch { installedMacSigned = false }
   autoUpdater.setFeedURL({ provider: 'generic', url: config.shellUpdateUrl })
+  autoUpdater.autoDownload = process.platform === 'win32'
   autoUpdater.autoInstallOnAppQuit = false
-  autoUpdater.on('error', error => log(`外壳更新错误: ${error.message}`))
+  autoUpdater.on('update-available', () => { if (autoUpdater.autoDownload) { updateDownloading = true; updatePercent = 0 } })
+  autoUpdater.on('download-progress', progress => { updatePercent = progress.percent })
+  autoUpdater.on('error', error => { updateDownloading = false; log(`客户端更新错误: ${error.message}`) })
   autoUpdater.on('update-downloaded', () => {
-    updateReady = true
-    void dialog.showMessageBox(mainWindow!, { message: '客户端外壳更新已下载。', detail: '请先保存工作，再通过托盘菜单“安装已下载的外壳更新”重启安装。' })
+    updateDownloading = false; updateReady = true; updatePercent = 100
+    void dialog.showMessageBox(mainWindow!, { message: '客户端更新已下载。', detail: '请先保存工作，再通过托盘菜单“安装已下载的更新”重启安装。' })
   })
   void checkShellUpdate()
   shellTimer = setInterval(() => void checkShellUpdate(), 4 * 60 * 60 * 1000)
@@ -315,8 +345,8 @@ function refreshTrayMenu(): void {
       preferences.desktopNotificationsEnabled = item.checked; savePreferences(); refreshTrayMenu()
     } },
     { label: '检查 Web 更新', click: () => { void checkWebVersion(true) } },
-    { label: '检查外壳更新', click: () => { void checkShellUpdate(true) } },
-    { label: '安装已下载的外壳更新', click: () => { void installShellUpdate() } },
+    { label: '检查客户端更新', click: () => { void checkShellUpdate(true) } },
+    { label: '安装已下载的更新', click: () => { void installShellUpdate() } },
     { label: '打开日志目录', click: () => { void shell.openPath(app.getPath('logs')) } },
     { label: '关闭窗口时', submenu: [
       { label: '每次询问', type: 'radio', checked: !preferences.closeBehavior, click: () => { delete preferences.closeBehavior; savePreferences(); refreshTrayMenu() } },

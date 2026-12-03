@@ -10,8 +10,16 @@ on:
         description: Build Apple Silicon and Intel macOS packages
         type: boolean
         default: true
+      publish_update:
+        description: Publish a client update to the public download repository (requires both platforms)
+        type: boolean
+        default: true
+      release_version:
+        description: Optional major.minor.patch version; leave blank for automatic version
+        type: string
+        default: ''
       sign_macos:
-        description: Sign and notarize macOS packages using configured Apple secrets
+        description: Developer ID sign and notarize macOS packages
         type: boolean
         default: false
 permissions:
@@ -20,31 +28,61 @@ concurrency:
   group: desktop-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      publish: ${{ steps.release.outputs.publish }}
+      release_id: ${{ steps.release.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - id: release
+        run: node scripts/ci-release.cjs prepare
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          PUBLISH_UPDATE: ${{ inputs.publish_update }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
+          BUILD_MACOS: ${{ inputs.build_macos }}
+          REQUESTED_VERSION: ${{ inputs.release_version }}
+          SOURCE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
   windows:
+    needs: prepare
     if: inputs.build_windows
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      DESKTOP_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      DESKTOP_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - run: node scripts/ci-release.cjs stamp
       - run: npm test
       - run: npm run smoke:notifications
       - run: npm run dist:win -- --publish never
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
-          name: nexus-north-windows-x64
-          path: |
-            release/*.exe
-            release/*.blockmap
-            release/latest.yml
+          path: release/nexus-north-${{ needs.prepare.outputs.version }}-x64-setup.exe
+          archive: false
           if-no-files-found: error
           retention-days: 7
-          compression-level: 0
+      - name: Upload verified Windows update assets to draft
+        if: needs.prepare.outputs.publish == 'true'
+        run: node scripts/ci-release.cjs upload windows
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
   macos:
+    needs: prepare
     if: inputs.build_macos
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -57,45 +95,66 @@ jobs:
           - arch: x64
             os: macos-15-intel
     env:
+      DESKTOP_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      DESKTOP_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
       NEXUS_MAC_SIGN: ${{ inputs.sign_macos && '1' || '0' }}
-      CSC_LINK: ${{ inputs.sign_macos && secrets.MAC_CSC_LINK || '' }}
-      CSC_KEY_PASSWORD: ${{ inputs.sign_macos && secrets.MAC_CSC_KEY_PASSWORD || '' }}
-      APPLE_ID: ${{ inputs.sign_macos && secrets.APPLE_ID || '' }}
-      APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.sign_macos && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
-      APPLE_TEAM_ID: ${{ inputs.sign_macos && secrets.APPLE_TEAM_ID || '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '24'
           cache: npm
-      - name: Validate signing inputs
-        if: inputs.sign_macos
-        run: |
-          test -n "$CSC_LINK" || { echo 'Missing MAC_CSC_LINK'; exit 1; }
-          test -n "$CSC_KEY_PASSWORD" || { echo 'Missing MAC_CSC_KEY_PASSWORD'; exit 1; }
-          test -n "$APPLE_ID" || { echo 'Missing APPLE_ID'; exit 1; }
-          test -n "$APPLE_APP_SPECIFIC_PASSWORD" || { echo 'Missing APPLE_APP_SPECIFIC_PASSWORD'; exit 1; }
-          test -n "$APPLE_TEAM_ID" || { echo 'Missing APPLE_TEAM_ID'; exit 1; }
       - run: npm ci
+      - run: node scripts/ci-release.cjs stamp
       - run: npm test
       - run: npm run smoke:notifications
       - name: Build macOS packages
+        env:
+          CSC_LINK: ${{ inputs.sign_macos && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ inputs.sign_macos && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ inputs.sign_macos && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.sign_macos && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ inputs.sign_macos && secrets.APPLE_TEAM_ID || '' }}
         run: |
-          if [ "$NEXUS_MAC_SIGN" != "1" ]; then
+          if [ "$NEXUS_MAC_SIGN" = "1" ]; then
+            test -n "$CSC_LINK" || { echo 'Missing MAC_CSC_LINK'; exit 1; }
+            test -n "$CSC_KEY_PASSWORD" || { echo 'Missing MAC_CSC_KEY_PASSWORD'; exit 1; }
+            test -n "$APPLE_ID" || { echo 'Missing APPLE_ID'; exit 1; }
+            test -n "$APPLE_APP_SPECIFIC_PASSWORD" || { echo 'Missing APPLE_APP_SPECIFIC_PASSWORD'; exit 1; }
+            test -n "$APPLE_TEAM_ID" || { echo 'Missing APPLE_TEAM_ID'; exit 1; }
+          else
             unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
           fi
           npm run dist:mac:${{ matrix.arch }} -- --publish never
       - name: Verify application signature
         run: codesign --verify --deep --strict --verbose=2 "release/macos-${{ matrix.arch }}/mac${{ matrix.arch == 'arm64' && '-arm64' || '' }}/Nexus North.app"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
-          name: nexus-north-macos-${{ matrix.arch }}
-          path: |
-            release/macos-${{ matrix.arch }}/*.dmg
-            release/macos-${{ matrix.arch }}/*.zip
-            release/macos-${{ matrix.arch }}/*.yml
-            release/macos-${{ matrix.arch }}/*.blockmap
+          path: release/macos-${{ matrix.arch }}/nexus-north-${{ needs.prepare.outputs.version }}-mac-${{ matrix.arch }}.dmg
+          archive: false
           if-no-files-found: error
           retention-days: 7
-          compression-level: 0
+      - name: Upload verified macOS update assets to draft
+        if: needs.prepare.outputs.publish == 'true'
+        run: node scripts/ci-release.cjs upload macos-${{ matrix.arch }}
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+  publish:
+    needs: [prepare, windows, macos]
+    if: ${{ !cancelled() && needs.prepare.outputs.publish == 'true' && needs.windows.result == 'success' && needs.macos.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Merge update metadata and publish completed release
+        run: node scripts/ci-release.cjs publish
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          DESKTOP_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          DESKTOP_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          NEXUS_MAC_SIGN: ${{ inputs.sign_macos && '1' || '0' }}
