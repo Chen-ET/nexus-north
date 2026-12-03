@@ -1,0 +1,169 @@
+# Nexus North
+
+直接加载线上 Web 的 Electron 工作台。业务代码、无限画布及接口继续由现有 Web 发布流程维护；本工程只维护桌面窗口、托盘、下载、故障恢复和外壳更新。
+
+## 开始使用
+
+要求 Node.js >= 22.12.0；当前已锁定 Electron 45.6.0、electron-builder 26.18.0、TypeScript 5.9.3。Windows x64 使用 NSIS 安装包；macOS 支持 Apple Silicon arm64 和 Intel x64，当前运行时最低要求 macOS 13。正式 Mac DMG、签名和公证在 Mac 构建机上完成。
+
+```powershell
+npm ci
+npm start
+```
+
+[站点配置](config/desktop.json) 默认直接加载实际工作台地址 `https://yibei.yibeishipinkeji.xyz:30443/`。原地址 `https://yibeishipinkeji.xyz` 会重定向到该地址，已作为额外可信来源保留，因此工作台跳转在 App 内完成。若实际入口变化，修改 `siteUrl` 即可，无需修改业务前端代码。登录及具体业务仍需使用实际账号验收。
+
+本地前端联调（仅未打包开发模式允许本机 HTTP）：
+
+```powershell
+$env:NEXUS_DESKTOP_URL = 'http://localhost:3000'
+npm start
+Remove-Item Env:NEXUS_DESKTOP_URL
+```
+
+## 工程内容
+
+| 路径 | 用途 |
+| --- | --- |
+| [主进程](src/main.ts) | 窗口、菜单、托盘、下载、权限、故障页、更新 |
+| [配置和地址策略](src/config.ts) | HTTPS 校验、可信来源、运行时配置合并 |
+| [默认配置](config/desktop.json) | 打包时复制到应用资源目录 |
+| [连接状态页](src/connection.ts) | 启动加载、错误分类、重试和日志入口 |
+| [窗口与关闭偏好](src/preferences.ts) | 窗口几何恢复、最大化状态和关闭选择 |
+| [日志轮转](src/logger.ts) | 限制日志大小及清理敏感查询参数 |
+| [策略测试](tests/config.test.cjs) | 域名伪装、协议、版本地址和来源验证 |
+| [工程配置](package.json) | 构建脚本与依赖 |
+| [品牌配置](branding.json) | 显示名称、Windows 应用标识及图标路径 |
+| [安装器配置](electron-builder.cjs) | 从品牌配置生成安装器、快捷方式及卸载名称 |
+| [安装器页面](installer/branding.nsh) | NSIS Modern UI 2 欢迎页与完成页 |
+
+使用受控 [Preload](src/preload.cts) 暴露通知上下文、通知发送和站内跳转订阅三个接口。只在主业务来源的顶层页面暴露，主进程再次校验窗口、Frame、来源、账号范围及消息字段；钉钉授权页不能调用。页面无法使用 Node.js、文件系统或通用 IPC，继续遵循 CSP、CORS 与证书规则。
+
+## 配置
+
+配置合并顺序：内置默认配置 → 用户数据目录中的 `desktop.json` → 开发模式的 `NEXUS_DESKTOP_URL`。
+
+可用 `NEXUS_DESKTOP_CONFIG` 指定完整配置覆盖文件路径。用户数据目录在 Windows 上通常为 `%APPDATA%/nexus-north`。覆盖文件只需填写变化的字段，修改后重新启动客户端。
+
+| 字段 | 说明 |
+| --- | --- |
+| `siteUrl` | 完整 HTTPS 站点入口 |
+| `allowedOrigins` | 额外允许在客户端中打开的完整来源。主站来源自动包含；只影响导航，不限制普通 API/静态资源请求 |
+| `authOrigins` | 仅用于 App 内授权导航的 HTTPS 来源，默认包含 `https://login.dingtalk.com`，不会获得业务站点的通知或设备权限 |
+| `closeToTray` | 首次关闭对话框的默认建议（true 为驻留托盘）；用户记住的选择优先，通过托盘可修改 |
+| `webVersionUrl` | 可选，与主站同源的 HTTPS 版本信息地址，留空禁用 |
+| `webVersionIntervalSeconds` | Web 版本检测间隔，默认 300 秒，最小 60 秒 |
+| `shellUpdateUrl` | 可选，外壳安装包与更新元数据的 HTTPS 目录，留空禁用 |
+
+可信来源按完整 origin 匹配，不使用域名后缀或字符串前缀。外部 HTTP/HTTPS 链接经原生确认后使用系统浏览器打开；其他协议默认拒绝。钉钉登录会在当前 App 窗口进入授权页，再返回工作台的 `/social-login` 完成现有 Web 登录流程，沿用同一个持久化会话。其他授权平台的 HTTPS 来源应加入 `authOrigins`，并验证平台的内嵌浏览器政策。
+
+## Web 如何跟随更新
+
+- 启动时加载线上地址，业务发布无需重打安装包。
+- `Ctrl+R` 刷新；`Ctrl+Shift+R` 强制刷新。故障页使用同样快捷键重新访问入口。
+- 正在运行的页面不会自动替换。可开启版本文件检测，在原生提示中选择稍后或刷新，避免强制中断编辑和生成任务。
+- 检测使用首次成功读取的版本作为本次运行基线；后续版本变化才提示。它不会读取或判断页面内部实际构建版本，也不会绕过站点自身的 Service Worker 缓存。
+
+可由现有 CI 在每次 Web 发布时生成以下内容，部署到同域的 `/desktop-version.json`，并将对应完整地址写入 `webVersionUrl`：
+
+```json
+{ "version": "2026-12-03-build-001" }
+```
+
+版本值可以是 Git 提交、构建号等非空字符串。发布流程应保证入口 HTML 与版本文件不被长期缓存，JS/CSS 使用内容哈希，先上传静态资源再切换入口，并保留一定时间的旧资源。若站点有 Service Worker，还需同步管理其更新策略。不开启检测，也可以正常启动和手动刷新。
+
+## 已有桌面行为
+
+- 不显示顶部菜单栏，业务及授权弹窗也不显示；刷新、检查更新、日志和退出放在托盘菜单中。
+- 保留 `Ctrl+R` / `F5` 刷新、`Ctrl+Shift+R` 强制刷新、`F11` 全屏、`Ctrl+Q` 退出。
+- 单实例，重复启动恢复主窗口；只有最小化窗口才执行还原，保持已有最大化状态。
+- 保存普通窗口大小、位置和最大化状态，重启恢复。显示器断开后将窗口移回可见工作区，小屏幕会适当缩小。
+- 首次关闭询问“驻留托盘 / 退出应用 / 取消”，默认勾选记住；不记住则下次继续询问。可在托盘“关闭窗口时”切换或恢复每次询问。托盘不可用时直接退出，避免隐藏后无法找回。
+- 用户偏好保存在用户数据目录的 `preferences.json`，与站点配置独立。偏好损坏时使用默认值，不影响登录会话。
+- 使用独立持久化 Chromium 会话，登录 Cookie、localStorage 等可随应用重启保留。不会读取系统浏览器的登录态。
+- 下载弹出保存对话框，显示任务栏进度；下载完成通知可打开文件所在位置。当前进度条反映最近更新的下载，不是多任务下载中心。
+- 可信来源的弹窗和 `about:blank` 打印窗口可创建，沿用沙箱与会话。未接入静默打印或打印机管理。
+- 通知、摄像头和麦克风先核对请求来源，再通过原生提示授权；其余未显式支持的权限默认拒绝。系统权限仍可能限制使用。
+- 启动及顶层页面导航期间显示本地加载层，页面加载后移除；普通 SPA 内部路由切换不遮盖页面。连接超过 30 秒显示超时提示，不会自动循环重试。
+- 顶层加载失败区分断网、DNS、超时、连接拒绝、证书、HTTP 4xx/5xx 和页面进程退出。错误页可点击“重新连接”或“查看日志”，重试返回入口，避免重复提交之前的表单。证书错误不会被忽略。接口请求失败和 Web 内部业务维护页继续由线上页面处理。
+- 日志入口：托盘菜单或错误页“查看日志”。单文件上限 1 MiB，轮转保留三份历史文件；单条日志限制长度，并移除 URL 查询参数、凭据与常见令牌字段。没有集中上报。
+
+## 按发送渠道显示桌面通知
+
+发送渠道已拆分为站内信、钉钉、急钉、桌面通知四个复选框，勾选几个就触发几个。桌面提醒依据后端发送时生成的快照，旧消息默认不提醒；未勾选站内信的记录只作发送审计或桌面投递使用，不进入用户的站内信列表与未读统计。
+
+新版 Web 登录后每 30 秒读取当前账号的桌面增量流，首次连接仅建立基线，避免历史消息刷屏。同一页面断网重连可沿游标继续获取；退出客户端或整页重新加载后会重新建立基线，不提供离线消息补弹保证。消息数量较大时分批处理。
+
+明确开启桌面渠道的新消息在客户端前台、隐藏或最小化时均可提醒，同一消息只提醒一次。托盘“桌面业务通知”可以关闭本机业务提醒，不能让未选桌面渠道的消息变成通知。通知点击后恢复窗口、按当前账号跳到站内路由；成功导航后标记消息已读。没有处理链接的消息打开首页。
+
+主窗口关闭后台定时器节流以便驻留轮询，但退出应用、电脑休眠或断网期间不能即时提醒；Windows 专注助手、通知权限也可能抑制弹窗。需要同时发布对应后端和 Web 前端，并安装 0.1.5 或以上客户端，普通浏览器不会查询桌面流或发送原生通知。详见 [部署与验收说明](docs/desktop-notifications.md)。
+
+## 外壳自动更新
+
+业务发布与外壳更新是两条独立链路。
+
+1. 在 [工程配置](package.json) 中递增合法 SemVer 版本。
+2. 将 [安装器配置](electron-builder.cjs) 中 `publish.url` 的示例地址换成正式 HTTPS 更新目录，并设置 [运行配置](config/desktop.json) 的 `shellUpdateUrl`。
+3. 配置企业代码签名后构建正式安装包。
+4. 将安装器、对应 `.blockmap` 和 `latest.yml` 一起发布到更新目录。构建命令不会自动上传。
+5. 已安装应用启动后检查更新，此后每四小时检查；也可从托盘菜单手动检查。
+6. 发现外壳更新后后台下载；下载后通过托盘菜单明确选择重启安装。退出时不会自动安装，避免打断未保存工作。
+
+当前 `shellUpdateUrl` 留空，更新功能处于关闭状态。示例发布地址不会被访问。不应把未签名试验包当作已完成正式签名发布的版本。
+
+## 验证与打包
+
+```powershell
+npm test
+npm run typecheck
+npm run smoke
+npm run pack
+npm run dist:win -- --publish never
+```
+
+启动脚本只对子进程清除可能由 Electron 终端继承的 `ELECTRON_RUN_AS_NODE`，无需修改系统环境变量。
+
+`smoke` 只在开发模式运行，使用临时用户数据目录，启动真实 Electron，加载本地故障页并检查渲染层没有 `require` 或 `process`，成功输出 `SMOKE_OK` 后退出，不访问正式站点。
+
+`npm run smoke:site` 使用同样的临时会话实际加载配置的线上站点，检查最终地址属于可信来源，并验证渲染隔离；不登录、不提交业务数据。若顶层跳转到未受信任来源或加载超过 45 秒，检查失败退出。
+
+`npm run smoke:dingtalk` 从线上登录页点击钉钉入口，验证当前 App 窗口能完成导航并加载 `login.dingtalk.com`，同时确认没有顶部菜单栏。该检查不会扫码或代表用户同意授权，账号绑定及登录回调仍需本人完成。
+
+`npm run smoke:experience` 使用本机临时 HTTP 服务验证加载层、HTTP 503 错误提示、点击重试恢复、真实窗口状态持久化；使用独立临时会话，不访问业务站点。`npm test` 还验证多屏位置恢复、损坏偏好、关闭选择、错误分类和日志轮转。
+
+`npm run smoke:notifications` 运行本机临时页面，验证实际 Preload 与 IPC 的渠道过滤、账号隔离、去重和跳转事件；不发真实 Windows 通知、不访问业务数据。
+
+`pack` 生成未安装的 Windows 应用目录；`dist:win` 生成 x64 NSIS 安装器，输出位于 `release`。采用安装器向导，可选安装目录并创建桌面和开始菜单快捷方式。打包仅包含构建结果、必要资产和生产依赖，不包含源项目的历史前端产物。
+
+## macOS 版本
+
+已增加 Mac ICNS 图标、菜单栏深浅模式 Template 图标，以及系统菜单、Dock 恢复和平台 API 适配。通知和审批跳转继续使用同一份 Web 与桥接代码。
+
+在 Mac 上执行 `npm run dist:mac:arm64 -- --publish never` 或 `npm run dist:mac:x64 -- --publish never`，生成对应 DMG 与 ZIP；`npm run dist:mac` 可同时构建两种架构。默认使用本地 ad-hoc 签名，正式 Developer ID 签名与公证需配置 Apple 凭据。
+
+当前 Windows 主机不能通过 electron-builder 直接构建 Mac 包。额外提供的 `release/macos-preview/*-unsigned.zip` 是校验官方运行时后组装的未签名预览，保留 UNIX 执行位和框架链接，需转交测试 Mac 完成本地签名和真机验证。不能将结构校验当作启动或公证验收。
+
+[Mac 构建说明](docs/macos-build.md) 与 [Windows/Mac CI](.github/workflows/build-desktop.yml) 已准备好；尚未推送或触发远程构建。
+
+## 统一品牌与安装界面
+
+当前桌面品牌统一为 **Nexus North**，名称与应用标识来自 [品牌配置](branding.json)。窗口标题固定为品牌名，线上页面标题仍保持原样；任务栏、托盘、应用图标、快捷方式、Windows 已安装应用、安装器和卸载器统一使用该品牌。下载通知以品牌名为标题、事件和文件名为正文，Windows 通知来源使用同一 AppUserModelID；实际通知显示仍受系统通知设置影响。开发模式下 Windows 可能保留 Electron 的通知注册，正式身份以安装器创建的快捷方式为准。
+
+沿用原 App ID、包名和用户数据目录，升级后继续使用原登录会话及窗口偏好。原运行配置中的 `appName` 不再控制品牌，避免局部改名导致安装器与应用不一致。改品牌显示名称后需重新构建外壳；更换 App ID 属于独立应用身份迁移，不应随意修改。
+
+[图标生成脚本](scripts/generate-brand.py) 生成同源的应用 PNG、多尺寸 ICO、托盘图标，以及安装向导侧边图和页头图。可使用 Python + Pillow 重新生成；通常直接使用已提交的图像即可，日常构建无需 Python。
+
+安装器采用开源 [NSIS Modern UI 2](https://nsis.sourceforge.io/Docs/Modern%20UI%202/Readme.html)（zlib/libpng 许可），在原生向导中加入深蓝/青绿色品牌视觉、中文欢迎和完成页、统一安装/卸载图标，并保留目录选择及现有升级链路。它是品牌化原生向导，不是无边框网页安装器。作为替代方案，[Qt Installer Framework](https://doc.qt.io/qtinstallerframework/ifw-overview.html) 支持更丰富的自定义页面，但接入需要替换安装与更新工具链，本工程未采用。
+
+## 上线前业务验收
+
+需要用实际账号验证：登录与 Token 刷新、钉钉授权、动态菜单与深链、无限画布身份同步、图片/视频上传下载、AI 流式请求、WebSocket、打印预览和业务独立窗口。当前自动检查不代表这些线上流程已验收。默认不支持系统协议唤起、浏览器授权回传、全离线业务或本地设备接口。
+
+## 开源工具选择
+
+- [Electron](https://www.electronjs.org/)：MIT，跨平台桌面运行时。
+- [electron-builder](https://www.electron.build/v26/)：MIT，打包安装器与签名，配套 [electron-updater](https://www.electron.build/auto-update.html)。
+- [Electron Forge](https://www.electronforge.io/)：MIT，另一套完整工程及分发工具链，可替代 builder，不必同时使用。
+- [electron-vite](https://electron-vite.org/)：MIT，更适合本地维护 Vue/React 渲染层的桌面项目；本工程直接加载线上站点，因此使用 TypeScript 编译即可。
+
+本工程使用 Electron + electron-builder，便于保持外壳小而独立。安全配置参考 [Electron 官方建议](https://www.electronjs.org/docs/latest/tutorial/security)。

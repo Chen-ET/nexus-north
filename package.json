@@ -1,0 +1,33 @@
+{
+  "name": "nexus-north",
+  "version": "0.1.6",
+  "description": "Nexus North 独立桌面工作空间",
+  "private": true,
+  "author": "Nexus North",
+  "main": "dist/main.js",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "npm run build && node scripts/run.cjs",
+    "test": "npm run build && node --test tests/*.test.cjs",
+    "smoke": "npm run build && node scripts/run.cjs --smoke-test",
+    "smoke:site": "npm run build && node scripts/run.cjs --smoke-test --smoke-site",
+    "smoke:dingtalk": "npm run build && node scripts/run.cjs --smoke-test --smoke-dingtalk",
+    "smoke:experience": "npm run build && node scripts/run.cjs --smoke-test --smoke-experience",
+    "smoke:notifications": "npm run build && node scripts/run.cjs --smoke-test --smoke-notifications",
+    "pack": "npm run build && electron-builder --config electron-builder.cjs --dir --win --x64",
+    "dist:win": "npm run build && electron-builder --config electron-builder.cjs --win nsis --x64",
+    "dist:mac": "npm run build && electron-builder --config electron-builder.cjs --mac dmg zip --arm64 --x64 --config.directories.output=release/macos",
+    "dist:mac:arm64": "npm run build && electron-builder --config electron-builder.cjs --mac dmg zip --arm64 --config.directories.output=release/macos-arm64",
+    "dist:mac:x64": "npm run build && electron-builder --config electron-builder.cjs --mac dmg zip --x64 --config.directories.output=release/macos-x64",
+    "dist:mac:zip": "npm run build && electron-builder --config electron-builder.cjs --mac zip --arm64 --x64 --config.directories.output=release/macos-preview"
+  },
+  "dependencies": { "electron-updater": "6.8.11" },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "electron": "45.6.0",
+    "electron-builder": "26.18.0",
+    "typescript": "5.9.3"
+  }
+}

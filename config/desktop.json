@@ -1,0 +1,9 @@
+{
+  "siteUrl": "https://yibei.yibeishipinkeji.xyz:30443/",
+  "allowedOrigins": ["https://yibeishipinkeji.xyz"],
+  "authOrigins": ["https://login.dingtalk.com"],
+  "closeToTray": true,
+  "webVersionUrl": "",
+  "webVersionIntervalSeconds": 300,
+  "shellUpdateUrl": ""
+}

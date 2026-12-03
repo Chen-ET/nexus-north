@@ -1,0 +1,70 @@
+# macOS 构建与分发
+
+## 架构
+
+- `arm64`：Apple Silicon（M 系列芯片）。
+- `x64`：Intel Mac。
+- 两者使用同一套 Web、通知桥接、托盘偏好和审批跳转逻辑。
+- 当前 Electron 45.6.0 的两种官方运行时均要求 macOS 13.0 或以上。
+
+应用名称、Bundle ID 和图标由 [品牌配置](../branding.json) 统一管理。Mac 使用 ICNS 图标和支持深浅模式的菜单栏 Template 图标；窗口内没有工具栏，系统菜单提供退出、编辑和窗口操作。
+
+## 在 Mac 上生成 DMG 与 ZIP
+
+要求受当前 Electron 版本支持的 macOS、Node >= 22.12.0。源码中已提供图标，无需在 Mac 上运行依赖 Windows 字体的图标生成脚本。
+
+```bash
+npm ci
+npm test
+npm run smoke:notifications
+npm run dist:mac:arm64 -- --publish never
+npm run dist:mac:x64 -- --publish never
+```
+
+分别输出到 `release/macos-arm64` 和 `release/macos-x64`。也可运行 `npm run dist:mac` 一次生成两种架构，输出到 `release/macos`。两个架构都有拖入 Applications 的品牌化 DMG，以及供更新系统使用的 ZIP。
+
+默认在 Mac 上使用 ad-hoc 本地签名，不进行 Apple 公证，适合内部验证。正式分发使用 Developer ID 证书和公证：
+
+```bash
+export NEXUS_MAC_SIGN=1
+# 通过安全环境变量配置 CSC_LINK、CSC_KEY_PASSWORD、APPLE_ID、
+# APPLE_APP_SPECIFIC_PASSWORD、APPLE_TEAM_ID；不要把实际值写入仓库。
+npm run dist:mac:arm64 -- --publish never
+```
+
+正式模式启用 Hardened Runtime 和 notarization。未配置 Apple 凭据时不要启用正式签名模式。自动更新地址应在完成签名、公证及升级验收后再启用。
+
+## CI 同时构建 Windows 与 macOS
+
+[构建流程](../.github/workflows/build-desktop.yml) 通过 `workflow_dispatch` 手动执行：
+
+- Windows runner：生成 NSIS 安装器。
+- macOS runner：并行生成 arm64、x64 的 DMG 与 ZIP，并验证应用签名。
+- 构建结果上传为 Actions artifacts，不会自动发布 Release 或上传现有更新服务器。
+- `sign_macos` 默认关闭。开启时需在 GitHub Secrets 配置 `MAC_CSC_LINK`、`MAC_CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。
+
+当前仅写入了流程文件，未替用户推送仓库或执行远程 Actions；需要把本工程放入对应仓库后手动触发。
+
+## 当前 Windows 环境的预览 ZIP
+
+本项目使用的 electron-builder 26.18.0 明确拒绝在 Windows 上构建 macOS，即使目标是 ZIP。正式 DMG、Apple 签名、公证均应在 Mac 构建机完成。
+
+为便于转交 Mac 验证，[预览打包脚本](../scripts/build-macos-preview.py) 可以将已构建的通用 app.asar 与官方 Electron Darwin 运行时组合成明确标注 unsigned 的应用 ZIP：
+
+```bash
+python scripts/build-macos-preview.py --arch arm64
+python scripts/build-macos-preview.py --arch x64
+```
+
+需要先构建 Windows 的 `release/win-unpacked/resources/app.asar`，并在 `.tools/electron-mac` 放入锁定 Electron 版本的官方 Darwin ZIP。脚本严格校验 `node_modules/electron/checksums.json` 中的 SHA-256，直接读写 ZIP，避免 Windows 解压导致 UNIX 执行位或框架符号链接丢失。
+
+预览包包含：
+
+- 对应架构的 `Nexus North.app`。
+- 与当前版本一致的 app.asar、站点配置和品牌图标。
+- `prepare-macos.command` 本地 ad-hoc 签名与验证脚本。
+- `README-macos.txt`，明确提示未签名、未公证、未做 Mac 真机运行验证。
+
+在测试 Mac 上使用系统归档实用工具解压，再运行附带的本地签名步骤。它不会安装证书或关闭 Gatekeeper；macOS 安全策略仍可能阻止未公证包启动。正式分发应使用上面的 Mac 原生构建流程。
+
+预览脚本会核验主程序 Mach-O 架构、执行位、Bundle ID、版本、ASAR 内容哈希和框架符号链接。结构检查不等价于 Mac 上的启动、登录、通知、审批跳转验收。

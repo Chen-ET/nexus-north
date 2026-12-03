@@ -1,0 +1,78 @@
+name: Build desktop packages
+on:
+  workflow_dispatch:
+    inputs:
+      sign_macos:
+        description: Sign and notarize macOS packages using configured Apple secrets
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run smoke:notifications
+      - run: npm run dist:win -- --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexus-north-windows-x64
+          path: |
+            release/*.exe
+            release/*.blockmap
+            release/latest.yml
+          if-no-files-found: error
+  macos:
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    env:
+      NEXUS_MAC_SIGN: ${{ inputs.sign_macos && '1' || '0' }}
+      CSC_LINK: ${{ inputs.sign_macos && secrets.MAC_CSC_LINK || '' }}
+      CSC_KEY_PASSWORD: ${{ inputs.sign_macos && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+      APPLE_ID: ${{ inputs.sign_macos && secrets.APPLE_ID || '' }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.sign_macos && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+      APPLE_TEAM_ID: ${{ inputs.sign_macos && secrets.APPLE_TEAM_ID || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Validate signing inputs
+        if: inputs.sign_macos
+        run: |
+          test -n "$CSC_LINK" || { echo 'Missing MAC_CSC_LINK'; exit 1; }
+          test -n "$CSC_KEY_PASSWORD" || { echo 'Missing MAC_CSC_KEY_PASSWORD'; exit 1; }
+          test -n "$APPLE_ID" || { echo 'Missing APPLE_ID'; exit 1; }
+          test -n "$APPLE_APP_SPECIFIC_PASSWORD" || { echo 'Missing APPLE_APP_SPECIFIC_PASSWORD'; exit 1; }
+          test -n "$APPLE_TEAM_ID" || { echo 'Missing APPLE_TEAM_ID'; exit 1; }
+      - run: npm ci
+      - run: npm test
+      - run: npm run smoke:notifications
+      - name: Build macOS packages
+        run: |
+          if [ "$NEXUS_MAC_SIGN" != "1" ]; then
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+          fi
+          npm run dist:mac:${{ matrix.arch }} -- --publish never
+      - name: Verify application signature
+        run: codesign --verify --deep --strict --verbose=2 "release/macos-${{ matrix.arch }}/mac${{ matrix.arch == 'arm64' && '-arm64' || '' }}/Nexus North.app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexus-north-macos-${{ matrix.arch }}
+          path: |
+            release/macos-${{ matrix.arch }}/*.dmg
+            release/macos-${{ matrix.arch }}/*.zip
+            release/macos-${{ matrix.arch }}/*.yml
+            release/macos-${{ matrix.arch }}/*.blockmap
+          if-no-files-found: error
