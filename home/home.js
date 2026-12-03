@@ -1,12 +1,15 @@
+if (navigator.userAgent.includes('Windows')) document.body.classList.add('windows-shell')
 requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add('page-ready')))
 
-const carousel = document.querySelector('#carousel')
-const slides = [...document.querySelectorAll('.carousel-slide')]
+const carousel = document.querySelector('.carousel')
+const slides = [...document.querySelectorAll('.slide')]
 const dots = [...document.querySelectorAll('[data-slide]')]
-const currentLabel = document.querySelector('#carousel-current')
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 let current = 0
 let timer
+let toastTimer
+let hovered = false
+let focused = false
 
 function showSlide(index) {
   current = (index + slides.length) % slides.length
@@ -21,47 +24,45 @@ function showSlide(index) {
     dot.classList.toggle('active', active)
     dot.setAttribute('aria-pressed', String(active))
   })
-  currentLabel.textContent = String(current + 1).padStart(2, '0')
+  document.querySelector('#slide-count').textContent = `${String(current + 1).padStart(2, '0')} / ${String(slides.length).padStart(2, '0')}`
 }
 
-function stopAutoPlay() {
-  if (timer) clearInterval(timer)
+function updateAutoPlay() {
+  clearInterval(timer)
   timer = undefined
+  if (!document.hidden && !hovered && !focused && !reduceMotion.matches) timer = setInterval(() => showSlide(current + 1), 6500)
 }
 
-function startAutoPlay() {
-  stopAutoPlay()
-  if (!reduceMotion.matches) timer = setInterval(() => showSlide(current + 1), 5000)
+for (const dot of dots) {
+  dot.addEventListener('click', () => { showSlide(Number(dot.dataset.slide)); updateAutoPlay() })
 }
+carousel.addEventListener('mouseenter', () => { hovered = true; updateAutoPlay() })
+carousel.addEventListener('mouseleave', () => { hovered = false; updateAutoPlay() })
+carousel.addEventListener('focusin', () => { focused = true; updateAutoPlay() })
+carousel.addEventListener('focusout', event => { focused = carousel.contains(event.relatedTarget); updateAutoPlay() })
+document.addEventListener('visibilitychange', updateAutoPlay)
+reduceMotion.addEventListener('change', updateAutoPlay)
 
-function selectSlide(index) {
-  showSlide(index)
-  startAutoPlay()
-}
-
-document.querySelector('#carousel-prev').addEventListener('click', () => selectSlide(current - 1))
-document.querySelector('#carousel-next').addEventListener('click', () => selectSlide(current + 1))
-dots.forEach(dot => dot.addEventListener('click', () => selectSlide(Number(dot.dataset.slide))))
-carousel.addEventListener('mouseenter', stopAutoPlay)
-carousel.addEventListener('mouseleave', startAutoPlay)
-carousel.addEventListener('focusin', stopAutoPlay)
-carousel.addEventListener('focusout', startAutoPlay)
-document.addEventListener('visibilitychange', () => document.hidden ? stopAutoPlay() : startAutoPlay())
-
-const newsItems = [...document.querySelectorAll('.news-item')]
-for (const item of newsItems) {
-  item.addEventListener('toggle', () => {
-    if (!item.open) return
-    for (const other of newsItems) {
-      if (other !== item) other.open = false
-    }
+for (const button of document.querySelectorAll('[data-notice]')) {
+  button.addEventListener('click', () => {
+    const notice = document.getElementById(button.dataset.notice)
+    notice.open = true
+    notice.querySelector('summary').focus({ preventScroll: true })
+    notice.scrollIntoView({ block: 'nearest', behavior: reduceMotion.matches ? 'instant' : 'smooth' })
   })
 }
-
-document.querySelector('a[href="#security-news"]').addEventListener('click', () => {
-  document.querySelector('#security-news').open = true
+for (const item of document.querySelectorAll('.notice')) {
+  item.addEventListener('toggle', () => {
+    if (item.open) for (const other of document.querySelectorAll('.notice')) if (other !== item) other.open = false
+  })
+}
+document.querySelector('[data-shortcut]').addEventListener('click', () => {
+  const toast = document.querySelector('#toast')
+  toast.textContent = 'Alt + Home 返回工作导航 · Ctrl + R 刷新页面 · F11 切换全屏'
+  toast.classList.add('show')
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => toast.classList.remove('show'), 4500)
 })
-
 document.querySelector('#copyright-year').textContent = String(new Date().getFullYear())
 showSlide(0)
-startAutoPlay()
+updateAutoPlay()

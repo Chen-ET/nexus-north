@@ -66,6 +66,8 @@ export async function runExperienceSmoke(win: BrowserWindow, hooks: {
     const nav = win.contentView.children.find(view => 'webContents' in view && (view as Electron.WebContentsView).webContents.getURL() === 'desktop://workspace-nav/workspace') as Electron.WebContentsView | undefined
     assert.ok(nav, '工作台显示客户端退出入口')
     if (nav.webContents.isLoading()) await once(nav.webContents, 'did-finish-load')
+    const { smokeSettings } = await import('./smoke-settings')
+    await smokeSettings(win)
     const returned = once(hooks.contents, 'did-finish-load')
     await nav.webContents.executeJavaScript(`document.querySelector('.exit-workspace').click(); true`)
     await returned

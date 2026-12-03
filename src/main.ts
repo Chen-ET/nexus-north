@@ -162,6 +162,7 @@ function showWorkspaceNavigation(workspace = true): void {
     workspaceNavView.webContents.on('will-navigate', (event, url) => {
       event.preventDefault()
       if (url === 'desktop://action/home') loadHome()
+      else if (url === 'desktop://action/settings') showSettingsMenu()
     })
     void workspaceNavView.webContents.loadURL(`desktop://workspace-nav/${workspace ? 'workspace' : ''}`).catch(error => log(`工作台导航加载失败: ${error.message}`))
   }
@@ -559,7 +560,7 @@ function setupUpdater(): void {
   autoUpdater.on('error', error => { updateDownloading = false; log(`客户端更新错误: ${error.message}`) })
   autoUpdater.on('update-downloaded', () => {
     updateDownloading = false; updateReady = true; updatePercent = 100
-    void dialog.showMessageBox(mainWindow!, { message: '客户端更新已下载。', detail: '请先保存工作，再通过托盘菜单“安装已下载的更新”重启安装。' })
+    void dialog.showMessageBox(mainWindow!, { message: '客户端更新已下载。', detail: '请先保存工作，再通过标题栏“设置”或托盘菜单中的“安装已下载的更新”重启安装。' })
   })
   void checkShellUpdate()
   shellTimer = setInterval(() => void checkShellUpdate(), 4 * 60 * 60 * 1000)
@@ -580,7 +581,15 @@ function makeTray(): void {
   tray.on('double-click', showMain)
 }
 function refreshTrayMenu(): void {
-  tray?.setContextMenu(Menu.buildFromTemplate([
+  tray?.setContextMenu(buildApplicationMenu())
+}
+function showSettingsMenu(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const [width] = mainWindow.getContentSize()
+  buildApplicationMenu().popup({ window: mainWindow, x: Math.max(8, width - 360), y: process.platform === 'win32' ? 32 : 50 })
+}
+function buildApplicationMenu(): Menu {
+  return Menu.buildFromTemplate([
     { label: '进入工作台', click: () => { showMain(); loadSite() } }, { label: '公司首页', click: () => { showMain(); loadHome() } },
     { label: '刷新页面', click: () => { showMain(); if (failedUrl) loadSite(); else pageView?.webContents.reload() } },
     { type: 'separator' },
@@ -597,7 +606,7 @@ function refreshTrayMenu(): void {
       { label: '退出应用', type: 'radio', checked: preferences.closeBehavior === 'exit', click: () => { preferences.closeBehavior = 'exit'; savePreferences(); refreshTrayMenu() } }
     ] },
     { type: 'separator' }, { label: '退出', click: () => app.quit() }
-  ]))
+  ])
 }
 async function start(): Promise<void> {
   if (process.platform === 'win32') app.setAppUserModelId(BRAND.appId)
@@ -648,9 +657,9 @@ async function start(): Promise<void> {
   const primary = screen.getPrimaryDisplay().workArea
   const bounds = restoreBounds(preferences.window?.bounds, screen.getAllDisplays().map(display => display.workArea), primary)
   mainWindow = new BrowserWindow({
-    ...bounds, title: BRAND.name, minWidth: Math.min(1000, bounds.width), minHeight: Math.min(680, bounds.height), show: false, backgroundColor: '#f4f6f8', 
+    ...bounds, title: BRAND.name, minWidth: Math.min(1000, bounds.width), minHeight: Math.min(680, bounds.height), show: false, backgroundColor: '#526582', 
     icon: path.join(app.getAppPath(), BRAND.icon),
-    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#ffffff', symbolColor: '#12263f', height: 32 } } : {}),
+    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#60668c', symbolColor: '#edf6ff', height: 32 } } : {}),
     webPreferences: {
       nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false,
       partition: 'persist:nexus-north', backgroundThrottling: false,
@@ -724,6 +733,10 @@ async function start(): Promise<void> {
     const online = dingLogin || process.argv.includes('--smoke-site')
     const timeout = setTimeout(() => { log('SMOKE_TIMEOUT'); app.exit(1) }, 45000)
     await page().loadURL(online ? config.siteUrl : 'desktop://home/')
+    if (process.argv.includes('--smoke-home')) {
+      const { smokeHome } = await import('./smoke-home')
+      await smokeHome(mainWindow, page(), process.env.NEXUS_HOME_SCREENSHOT_DIR)
+    }
     if (dingLogin) {
       const contents = page()
       const authorizedPage = new Promise<void>(resolve => {
