@@ -5,6 +5,8 @@ module.exports = {
   productName: brand.name,
   executableName: brand.name,
   asar: true,
+  compression: 'maximum',
+  electronLanguages: ['zh-CN', 'en-US'],
   directories: { output: 'release' },
   files: ['dist/**/*', 'home/**/*', 'assets/app.png', 'assets/app.ico', 'assets/app.icns', 'assets/tray.png', 'assets/trayTemplate*.png', 'branding.json', 'update-source.json', 'package.json'],
   extraResources: [{ from: 'config/desktop.json', to: 'desktop.json' }],

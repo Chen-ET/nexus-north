@@ -108,7 +108,7 @@ Remove-Item Env:NEXUS_DESKTOP_URL
 业务页面继续随 Web 发布更新；客户端安装包通过 GitHub Actions 和独立公开下载仓库发布。
 
 - [更新源](update-source.json) 以 `topdust/nexus-north-releases`（Gitee）为主、`Chen-ET/nexus-north-releases`（GitHub）为备用；客户端不包含任何发布令牌。
-- Run workflow 默认生成递增版本；三路构建完成后先公开完整 GitHub 备用 Release，再由 `mirror_gitee` 同步并回读校验全部附件，最后标记 Gitee 正式版本。失败/未完成的 Gitee 版本不进入主更新源。
+- Run workflow 默认生成递增版本；Windows 与两种 Mac 构建各自在有本地产物时直接上传 Gitee 附件，避免从 GitHub 重下数百 MB。三路构建完成并公开 GitHub 备用 Release 后，`mirror_gitee` 只合并小体积更新清单并补传缺失附件，最后标记 Gitee 正式版本。失败/未完成的 Gitee 版本不进入主更新源。
 - Gitee 检查或下载失败时尝试 GitHub；下载回退前锁定版本号、文件大小与 SHA-512，一致才继续。
 - Artifacts 使用 `upload-artifact@v7` 单文件上传，直接下载 EXE/DMG，不再额外套 ZIP。
 - 所有平台只在用户点击“下载更新”后传输安装包；检查时默认选中“稍后”，关闭提示不下载。
