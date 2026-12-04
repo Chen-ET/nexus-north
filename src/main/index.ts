@@ -71,6 +71,7 @@ let lastUpdateNoticeVersion = ''
 let pendingUpdatePrompt = ''
 let updateCenterWindow: BrowserWindow | undefined
 let settingsMenuWindow: BrowserWindow | undefined
+let homePresented = false
 let selectedUpdateSource: UpdateSourceDefinition | undefined
 let updateProgress: UpdateProgressWindow | undefined
 let probeCache: { at: number; probes: UpdateSourceProbe[] } | undefined
@@ -150,7 +151,11 @@ function log(message: string): void { if (logger) logger.write(message); else co
 function focused(): BrowserWindow | undefined { return BrowserWindow.getFocusedWindow() ?? mainWindow }
 function showMain(): void {
   if (!smoke && !homeReady) { if (splashWindow && !splashWindow.isDestroyed()) splashWindow.show(); return }
-  if (mainWindow?.isMinimized()) mainWindow.restore(); mainWindow?.show(); mainWindow?.focus()
+  if (mainWindow?.isMinimized()) mainWindow.restore()
+  mainWindow?.show()
+  mainWindow?.focus()
+  layoutPage()
+  positionWorkspaceNavigation()
 }
 function savePreferences(): void {
   try { if (preferencesFile) writePreferences(preferencesFile, preferences) } catch (error) { log(`保存偏好失败: ${String(error)}`) }
@@ -187,6 +192,7 @@ function showWorkspaceNavigation(workspace = true): void {
   if (!workspaceNavView) {
     workspaceNavMode = workspace
     workspaceNavView = new WebContentsView({ webPreferences: { nodeIntegration: false, sandbox: true, contextIsolation: true, partition: 'persist:nexus-north' } })
+    workspaceNavView.setBackgroundColor('#22333f')
     workspaceNavView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     workspaceNavView.webContents.on('will-navigate', (event, url) => {
       event.preventDefault()
@@ -207,11 +213,27 @@ function showWorkspaceNavigation(workspace = true): void {
   mainWindow.contentView.addChildView(workspaceNavView)
   positionWorkspaceNavigation()
 }
+async function waitForWorkspaceNavigation(): Promise<void> {
+  const view = workspaceNavView
+  if (!view || view.webContents.isDestroyed() || !view.webContents.isLoading()) return
+  await new Promise<void>(resolve => {
+    let settled = false
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      view.webContents.removeListener('did-stop-loading', finish)
+      resolve()
+    }
+    view.webContents.once('did-stop-loading', finish)
+    setTimeout(finish, 1200).unref()
+  })
+}
 function beginLoading(): void {
   endLoading()
   if (!mainWindow) return
   failedUrl = ''
   loadingView = new WebContentsView({ webPreferences: { nodeIntegration: false, sandbox: true, contextIsolation: true, partition: 'persist:nexus-north' } })
+  loadingView.setBackgroundColor('#26364b')
   loadingView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   loadingView.webContents.on('will-navigate', event => event.preventDefault())
   mainWindow.contentView.addChildView(loadingView)
@@ -378,7 +400,6 @@ function loadHome(): void {
   if (startupDelay) clearTimeout(startupDelay)
   startupTimer = undefined
   startupDelay = undefined
-  hideWorkspaceNavigation()
   showWorkspaceNavigation(false)
   failedUrl = ''
   homeReady = false
@@ -386,8 +407,19 @@ function loadHome(): void {
     await page().executeJavaScript('document.fonts.ready.then(() => true)')
     homeReady = true
     startBusinessHealth()
-    if (preferences.window?.maximized && !mainWindow!.isMaximized()) mainWindow!.maximize()
+    const restoreAfterShow = Boolean(preferences.window?.maximized && !mainWindow!.isMaximized())
+    await waitForWorkspaceNavigation()
+    layoutPage()
+    positionWorkspaceNavigation()
+    // Paint the fully laid-out frame before handing over from the startup window.
+    try { await Promise.all([page().capturePage(), workspaceNavView?.webContents.capturePage()]) } catch (error) { log(`首页首帧绘制失败: ${String(error)}`) }
+    await new Promise<void>(resolve => setTimeout(resolve, 100))
+    homePresented = true
     showMain()
+    // 对已可见窗口调用 maximize()：尺寸不变，仅标记状态，不产生白边。
+    if (restoreAfterShow) mainWindow!.maximize()
+    // Close the startup window only after the fully-sized main frame is painted.
+    await new Promise<void>(resolve => setTimeout(resolve, 120))
     closeSplash()
     // 启动阶段发现的新版本等首页就绪后再提示，避免弹窗被启动页遮挡。
     if (pendingUpdatePrompt) {
@@ -482,7 +514,6 @@ function showFailure(code: number | string): void {
   problem = connectionProblem(code)
   log(`页面连接失败: ${problem.code} ${problem.title}`)
   endLoading()
-  hideWorkspaceNavigation()
   showWorkspaceNavigation(false)
   failedUrl = config.siteUrl
   if (mainWindow && !mainWindow.isDestroyed()) void page().loadURL('desktop://offline/').catch(error => log(error.message))
@@ -1185,8 +1216,14 @@ async function start(): Promise<void> {
   if (!smoke) await completeStartup(presentStartup())
   const primary = screen.getPrimaryDisplay().workArea
   const bounds = restoreBounds(preferences.window?.bounds, screen.getAllDisplays().map(display => display.workArea), primary)
+  // 若偏好记录为最大化，直接用最大化等效几何创建窗口（含 Windows 8px overshoot），
+  // 避免隐藏窗口调用 maximize() 时先短暂显示产生白边。
+  const startupWindow = preferences.window?.maximized
+    ? { width: primary.width + 16, height: primary.height + 16, x: primary.x - 8, y: primary.y - 8 }
+    : bounds
   mainWindow = new BrowserWindow({
-    ...bounds, title: BRAND.name, minWidth: Math.min(1000, bounds.width), minHeight: Math.min(680, bounds.height), show: false, backgroundColor: '#26364b', 
+    ...startupWindow, title: BRAND.name, minWidth: Math.min(1000, bounds.width), minHeight: Math.min(680, bounds.height), show: false, backgroundColor: '#26364b',
+    paintWhenInitiallyHidden: true,
     icon: path.join(app.getAppPath(), BRAND.icon),
     ...(process.platform === 'win32'
       ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#22333f', symbolColor: '#edf6ff', height: 32 } }
@@ -1205,14 +1242,20 @@ async function start(): Promise<void> {
     preload: path.join(__dirname, '..', 'preload', 'app.cjs'), additionalArguments: [`--nexus-origin=${new URL(config.siteUrl).origin}`]
   } })
   mainWindow.contentView.addChildView(pageView)
+  pageView.setBackgroundColor('#26364b')
   layoutPage()
   attachWindow(mainWindow)
   mainWindow.on('resize', scheduleSave)
   mainWindow.on('move', scheduleSave)
   mainWindow.on('maximize', scheduleSave)
   mainWindow.on('unmaximize', scheduleSave)
+  mainWindow.on('show', () => { layoutPage(); positionWorkspaceNavigation() })
   mainWindow.on('resize', () => { layoutPage(); positionWorkspaceNavigation(); if (loadingView && mainWindow) { const [width, height] = mainWindow.getContentSize(); const top = titlebarHeight(); loadingView.setBounds({ x: 0, y: top, width, height: height - top }) } })
-  mainWindow.once('ready-to-show', () => { if (smoke || homeReady) mainWindow?.show() })
+  mainWindow.once('ready-to-show', () => {
+    // The main window is shown only by the startup hand-off below.
+    // Keep its native background in sync with the custom titlebar.
+    mainWindow?.setBackgroundColor('#26364b')
+  })
   page().on('did-start-navigation', (_event, url, inPlace, isMainFrame) => {
     if (isMainFrame && !inPlace) resetNotificationContext(null)
     if (isMainFrame && !inPlace && isInternalNavigation(url, config)) { beginLoading(); showWorkspaceNavigation() }
@@ -1525,6 +1568,7 @@ if (process.platform === 'darwin' && app.isPackaged) {
     else if (result === 'exit') app.quit()
   }).catch(startupFailure)
 } else startSingleInstance()
+
 
 
 
