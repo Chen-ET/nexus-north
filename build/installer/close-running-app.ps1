@@ -1,4 +1,4 @@
-param(
+﻿param(
   [Parameter(Mandatory = $true)][string]$InstallDirectory,
   [Parameter(Mandatory = $true)][string]$ExecutableName,
   [switch]$CheckOnly
@@ -9,8 +9,16 @@ try {
   # installer/elevation helper when it runs inside the installation directory.
   . (Join-Path $PSScriptRoot 'process-policy.ps1')
   $target = [IO.Path]::GetFullPath((Join-Path $InstallDirectory $ExecutableName))
+  $filter = "Name = '$($ExecutableName.Replace("'", "''"))'"
   function Get-InstalledProcesses {
-    $candidates = @(Get-CimInstance Win32_Process -Filter "Name = '$($ExecutableName.Replace("'", "''"))'")
+    $candidates = @(Get-CimInstance Win32_Process -Filter $filter)
+    # A process that just exited can linger briefly in WMI with an empty
+    # ExecutablePath. Re-query for a short while instead of failing at once,
+    # otherwise an already-closed client is reported as "cannot confirm".
+    for ($attempt = 0; $attempt -lt 6 -and @($candidates | Where-Object { !$_.ExecutablePath }).Count; $attempt++) {
+      Start-Sleep -Milliseconds 250
+      $candidates = @(Get-CimInstance Win32_Process -Filter $filter)
+    }
     if (@($candidates | Where-Object { !$_.ExecutablePath }).Count) { throw 'Cannot inspect the running client path.' }
     @($candidates | Where-Object { (Test-NexusInstalledProcess -Process $_ -TargetExecutable $target) -and $_.ProcessId -ne $PID })
   }

@@ -110,5 +110,6 @@ Windows / macOS 客户端更新
 
 ## 当前状态
 
-线上最新 Release 为 v0.2.62，Mac 包为未签名版本。包含深蓝玻璃主题、标题栏配色和弹窗统一的 v0.2.64 已在本地完整构建，运行 GitHub Actions 或按 `release/README-0.2.64.md` 发布后，其他电脑即可自动更新。
+线上最新 Release 为 v0.2.62，Mac 包为未签名版本。包含安装器误报修复、启动页调整和启动白闪修复的 v0.2.65 已在本地完整构建，运行 GitHub Actions 或按 `release/README-0.2.65.md` 发布后，其他电脑即可自动更新。
+
 
