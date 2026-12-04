@@ -963,6 +963,16 @@ function showSettingsMenu(): void {
     if (!url.startsWith('desktop://action/menu/')) return
     event.preventDefault()
     const command = url.slice('desktop://action/menu/'.length)
+    if (command === 'notify-toggle') {
+      runSettingsCommand(command)
+      void menu.webContents.executeJavaScript(`document.querySelector('#notify').classList.toggle('checked', ${preferences.desktopNotificationsEnabled !== false})`)
+      return
+    }
+    if (command === 'close-ask' || command === 'close-tray' || command === 'close-exit') {
+      runSettingsCommand(command)
+      void menu.webContents.executeJavaScript(`document.querySelectorAll('[data-close]').forEach(node => node.classList.toggle('checked', node.dataset.close === ${JSON.stringify(preferences.closeBehavior || 'ask')}))`)
+      return
+    }
     closeSettingsMenu()
     if (command !== 'close') runSettingsCommand(command)
   })

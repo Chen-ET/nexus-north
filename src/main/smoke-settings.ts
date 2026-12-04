@@ -39,6 +39,13 @@ export async function smokeSettings(win: BrowserWindow): Promise<void> {
   assert.equal(menu.notifyChecked, true)
   assert.ok(['ask', 'tray', 'exit'].includes(menu.closeChecked || ''))
   assert.equal(menu.installDisabled, true)
+  await menuWindow.webContents.executeJavaScript(`document.querySelector('#notify').click(); true`)
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.equal(menuWindow.isDestroyed(), false, '切换桌面通知后菜单保持打开')
+  assert.equal(await menuWindow.webContents.executeJavaScript(`document.querySelector('#notify').classList.contains('checked')`), false)
+  await menuWindow.webContents.executeJavaScript(`document.querySelector('#notify').click(); true`)
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.equal(await menuWindow.webContents.executeJavaScript(`document.querySelector('#notify').classList.contains('checked')`), true)
   if (process.env.NEXUS_MENU_SCREENSHOT) {
     const { mkdirSync, writeFileSync } = await import('node:fs')
     const { join } = await import('node:path')
