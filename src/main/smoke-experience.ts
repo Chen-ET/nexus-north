@@ -1,4 +1,4 @@
-import type { BrowserWindow } from 'electron'
+import { nativeTheme, type BrowserWindow } from 'electron'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
@@ -26,6 +26,7 @@ export async function runExperienceSmoke(win: BrowserWindow, hooks: {
   const root = `http://127.0.0.1:${address.port}`
   try {
     hooks.setSite(root + '/')
+    nativeTheme.themeSource = 'dark'
     const started = once(hooks.contents, 'did-start-navigation')
     const loaded = once(hooks.contents, 'did-finish-load')
     hooks.loadSite()
@@ -34,6 +35,12 @@ export async function runExperienceSmoke(win: BrowserWindow, hooks: {
     await loaded
     assert.equal(hooks.hasLoading(), false, '加载成功后移除加载层')
     assert.equal(await hooks.contents.executeJavaScript('document.title'), 'FixtureReady')
+    let darkScheme = true
+    for (let attempt = 0; attempt < 30 && darkScheme; attempt++) {
+      darkScheme = await hooks.contents.executeJavaScript("matchMedia('(prefers-color-scheme: dark)').matches")
+      if (darkScheme) await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.equal(darkScheme, false, '系统深色时业务页仍应固定浅色')
     if (process.platform === 'win32') {
       const fixedTop = await hooks.contents.executeJavaScript(`document.querySelector('#fixed-header').getBoundingClientRect().top`)
       assert.equal(fixedTop, 0, '业务页固定页头保留原始坐标')
@@ -82,5 +89,5 @@ export async function runExperienceSmoke(win: BrowserWindow, hooks: {
     hooks.saveWindow()
     assert.equal(readPreferences(hooks.preferencesFile).window?.maximized, true)
     console.log('EXPERIENCE_SMOKE_OK loading=true http503=true retry=true windowPersistence=true')
-  } finally { server.closeAllConnections(); server.close() }
+  } finally { server.closeAllConnections(); server.close(); nativeTheme.themeSource = 'system' }
 }

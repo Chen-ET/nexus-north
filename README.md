@@ -136,7 +136,7 @@ docs/            架构与运维说明
 - 正式签名 Mac 保留原生更新安装路径，同样需要用户确认下载与安装。
 - 启动后及每四小时后台检查只提醒，不下载安装包。发现新版本会弹出“忽略此版本 / 稍后 / 去更新”提示，选择“去更新”进入更新中心，选择“忽略此版本”后该版本不再自动提醒（更高版本仍会提示）。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
-GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.62，Mac 包为未签名版本。包含安装器误报修复、启动页调整和启动白闪修复的 v0.2.65 已在本地完整构建；运行 GitHub Actions，或按 [0.2.65 手工发布说明](release/README-0.2.65.md) 上传 Release 后即可自动更新。
+GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.62，Mac 包为未签名版本。包含业务 Web 浅色固定、安装器误报修复和启动页调整的 v0.2.66 已在本地完整构建；运行 GitHub Actions，或按 [0.2.66 手工发布说明](release/README-0.2.66.md) 上传 Release 后即可自动更新。
 
 ## 验证与打包
 
@@ -196,5 +196,6 @@ Mac 安装版必须先移入“应用程序”目录才能进入业务页面。�
 - [electron-vite](https://electron-vite.org/)：MIT，更适合本地维护 Vue/React 渲染层的桌面项目；本工程直接加载线上站点，因此使用 TypeScript 编译即可。
 
 本工程使用 Electron + electron-builder，便于保持外壳小而独立。安全配置参考 [Electron 官方建议](https://www.electronjs.org/docs/latest/tutorial/security)。
+
 
 

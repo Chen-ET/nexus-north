@@ -438,6 +438,8 @@ function loadSite(): void {
   if (!mainWindow) return
   stopBusinessHealth()
   failedUrl = ''
+  // 业务 Web 固定浅色，避免 Windows 深色主题把表格/弹窗切成暗色。
+  forceLightColorScheme(page())
   // 进入工作台会重新加载最新页面，重置基线，避免把刚加载的版本当成“待刷新”再提示一次。
   lastVersion = ''
   void page().loadURL(config.siteUrl).catch(error => log(`站点加载失败: ${error.message}`))
@@ -450,12 +452,28 @@ async function external(url: string): Promise<void> {
   }, focused())
   if (result.response === 0) await shell.openExternal(url)
 }
+const lightSchemeContents = new WeakSet<Electron.WebContents>()
+function forceLightColorScheme(contents: Electron.WebContents): void {
+  if (contents.isDestroyed()) return
+  try {
+    if (!contents.debugger.isAttached()) contents.debugger.attach('1.3')
+    if (!lightSchemeContents.has(contents)) lightSchemeContents.add(contents)
+    void contents.debugger.sendCommand('Emulation.setEmulatedMedia', {
+      media: '', features: [{ name: 'prefers-color-scheme', value: 'light' }]
+    }).catch(error => log(`业务页浅色主题设置失败: ${String(error)}`))
+  } catch (error) {
+    log(`业务页浅色主题设置失败: ${String(error)}`)
+  }
+}
 function attachWindow(win: BrowserWindow): void {
   if (process.platform !== 'darwin') win.setMenu(null)
   win.setTitle(BRAND.name)
   if (process.platform !== 'darwin') win.setIcon(path.join(app.getAppPath(), BRAND.icon))
   if (process.platform === 'win32') win.setAppDetails({ appId: BRAND.appId, appIconPath: path.join(app.getAppPath(), BRAND.windowsIcon), relaunchDisplayName: BRAND.name })
   const contents = page(win)
+  contents.on('did-finish-load', () => {
+    if (isInternalNavigation(contents.getURL(), config)) forceLightColorScheme(contents)
+  })
   contents.on('page-title-updated', event => { event.preventDefault(); win.setTitle(BRAND.name) })
   contents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return
@@ -1258,7 +1276,7 @@ async function start(): Promise<void> {
   })
   page().on('did-start-navigation', (_event, url, inPlace, isMainFrame) => {
     if (isMainFrame && !inPlace) resetNotificationContext(null)
-    if (isMainFrame && !inPlace && isInternalNavigation(url, config)) { beginLoading(); showWorkspaceNavigation() }
+    if (isMainFrame && !inPlace && isInternalNavigation(url, config)) { beginLoading(); showWorkspaceNavigation(); forceLightColorScheme(page()) }
     else if (isMainFrame && !inPlace) { showWorkspaceNavigation(false) }
   })
   page().on('did-navigate', (_event, url, responseCode) => {
@@ -1568,6 +1586,7 @@ if (process.platform === 'darwin' && app.isPackaged) {
     else if (result === 'exit') app.quit()
   }).catch(startupFailure)
 } else startSingleInstance()
+
 
 
 
