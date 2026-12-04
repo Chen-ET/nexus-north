@@ -54,7 +54,7 @@ export class UpdateProgressWindow {
     this.window = new BrowserWindow({
       width: 540, height: 360, parent: parent && !parent.isDestroyed() ? parent : undefined,
       modal: false, frame: false, resizable: false, minimizable: false, maximizable: false,
-      fullscreenable: false, show: false, backgroundColor: '#0d2034', title: 'Nexus North 更新',
+      fullscreenable: false, show: false, backgroundColor: '#0a1828', title: 'Nexus North 更新',
       webPreferences: {
         nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
         partition: 'persist:nexus-north', preload: path.join(__dirname, '..', 'preload', 'update-progress.cjs')

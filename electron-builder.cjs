@@ -25,7 +25,8 @@ module.exports = {
     entitlementsInherit: 'build/installer/entitlements.mac.plist',
     extendInfo: {
       NSCameraUsageDescription: '允许 Nexus North 在会议或业务操作中使用摄像头。',
-      NSMicrophoneUsageDescription: '允许 Nexus North 在会议或业务操作中使用麦克风。'
+      NSMicrophoneUsageDescription: '允许 Nexus North 在会议或业务操作中使用麦克风。',
+      NSUserNotificationAlertStyle: 'alert'
     }
   },
   dmg: {

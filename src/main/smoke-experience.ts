@@ -60,12 +60,13 @@ export async function runExperienceSmoke(win: BrowserWindow, hooks: {
     hooks.loadHome()
     await homeLoaded
     const workspaceLoaded = once(hooks.contents, 'did-finish-load')
-    await hooks.contents.executeJavaScript(`location.hash = 'top'; document.querySelector('.function-tile').click(); true`)
+    await hooks.contents.executeJavaScript(`location.hash = 'top'; document.querySelector('.function-tile .tile-open').click(); true`)
     await workspaceLoaded
     assert.equal(await hooks.contents.executeJavaScript('document.title'), 'FixtureReady', '带锚点的首页入口仍能进入工作台')
-    const nav = win.contentView.children.find(view => 'webContents' in view && (view as Electron.WebContentsView).webContents.getURL() === 'desktop://workspace-nav/workspace') as Electron.WebContentsView | undefined
+    const nav = win.contentView.children.find(view => 'webContents' in view && (view as Electron.WebContentsView).webContents.getURL().startsWith('desktop://workspace-nav/')) as Electron.WebContentsView | undefined
     assert.ok(nav, '工作台显示客户端退出入口')
     if (nav.webContents.isLoading()) await once(nav.webContents, 'did-finish-load')
+    assert.equal(await nav.webContents.executeJavaScript("document.body.classList.contains('workspace')"), true, '工作台标题栏进入工作台模式')
     const { smokeSettings } = await import('./smoke-settings')
     await smokeSettings(win)
     const returned = once(hooks.contents, 'did-finish-load')

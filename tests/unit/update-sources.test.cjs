@@ -32,5 +32,9 @@ test('更新源模式和手动选择持久化，损坏值被忽略',()=>{
     assert.deepEqual(readPreferences(file),{updateSourceMode:'manual',updateSourceId:'gh-proxy'})
     writePreferences(file,{updateSourceMode:'invalid',updateSourceId:'../bad'})
     assert.deepEqual(readPreferences(file),{})
+    writePreferences(file,{ignoredUpdateVersion:'0.2.64'})
+    assert.equal(readPreferences(file).ignoredUpdateVersion,'0.2.64')
+    writePreferences(file,{ignoredUpdateVersion:'../0.2.64'})
+    assert.equal(readPreferences(file).ignoredUpdateVersion,undefined)
   }finally{rmSync(directory,{recursive:true,force:true})}
 })

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src desktop:; script-src desktop:; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="dark">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>设置</title>
+  <link rel="stylesheet" href="desktop://settings-menu/menu.css">
+  <script src="desktop://settings-menu/menu.js" defer></script>
+</head>
+<body>
+  <nav class="menu" aria-label="设置与更多操作">
+    <a href="desktop://action/menu/home">进入工作台</a>
+    <a href="desktop://action/menu/workspace">公司首页</a>
+    <a href="desktop://action/menu/refresh">刷新页面</a>
+    <div class="separator"></div>
+    <a class="check-row" href="desktop://action/menu/notify-toggle" id="notify"><span class="check"></span>桌面业务通知</a>
+    <a href="desktop://action/menu/test-notification">发送测试通知</a>
+    <a href="desktop://action/menu/check-update" id="check-update">检查客户端更新</a>
+    <a href="desktop://action/menu/install-update" id="install-update">安装已下载的更新</a>
+    <a href="desktop://action/menu/logs">打开日志目录</a>
+    <details class="submenu" id="close-behavior">
+      <summary>关闭窗口时<span class="chevron">›</span></summary>
+      <div class="submenu-panel">
+        <a class="check-row" data-close="ask" href="desktop://action/menu/close-ask"><span class="check"></span>每次询问</a>
+        <a class="check-row" data-close="tray" href="desktop://action/menu/close-tray"><span class="check"></span>驻留托盘</a>
+        <a class="check-row" data-close="exit" href="desktop://action/menu/close-exit"><span class="check"></span>退出应用</a>
+      </div>
+    </details>
+    <div class="separator"></div>
+    <a class="quit" href="desktop://action/menu/quit">退出</a>
+  </nav>
+</body>
+</html>

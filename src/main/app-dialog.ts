@@ -79,7 +79,7 @@ async function open(options: AppDialogOptions, parent?: BrowserWindow): Promise<
   const window = new BrowserWindow({
     width: 520, height: 360, parent, modal: Boolean(parent), frame: false, resizable: false,
     minimizable: false, maximizable: false, fullscreenable: false, show: false,
-    backgroundColor: '#0d2034', title: normalized.title,
+    backgroundColor: '#0a1828', title: normalized.title,
     webPreferences: {
       nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
       partition: 'persist:nexus-north', preload: path.join(__dirname, '..', 'preload', 'dialog.cjs')
@@ -101,3 +101,4 @@ export function showAppDialog(options: AppDialogOptions, parent?: BrowserWindow)
   queue = run.catch(() => undefined)
   return run
 }
+

@@ -10,6 +10,8 @@ export interface Preferences {
   desktopNotificationsEnabled?: boolean
   updateSourceMode?: UpdateSourceMode
   updateSourceId?: string
+  /** 用户选择“忽略此版本”的客户端版本；出现更新版本时仍会提醒。 */
+  ignoredUpdateVersion?: string
 }
 export function readPreferences(file: string): Preferences {
   try {
@@ -19,6 +21,7 @@ export function readPreferences(file: string): Preferences {
     if (raw.closeBehavior === 'tray' || raw.closeBehavior === 'exit') preferences.closeBehavior = raw.closeBehavior
     if (raw.updateSourceMode === 'auto' || raw.updateSourceMode === 'manual') preferences.updateSourceMode = raw.updateSourceMode
     if (typeof raw.updateSourceId === 'string' && /^[a-z0-9-]{1,40}$/.test(raw.updateSourceId)) preferences.updateSourceId = raw.updateSourceId
+    if (typeof raw.ignoredUpdateVersion === 'string' && /^\d{1,6}(\.\d{1,6}){1,3}(-[0-9A-Za-z.-]{1,20})?$/.test(raw.ignoredUpdateVersion)) preferences.ignoredUpdateVersion = raw.ignoredUpdateVersion
     const b = raw.window?.bounds
     if (b && ['x', 'y', 'width', 'height'].every(k => Number.isFinite(b[k])) && b.width > 0 && b.height > 0) {
       preferences.window = { bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, maximized: raw.window.maximized === true }

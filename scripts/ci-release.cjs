@@ -145,7 +145,7 @@ async function publish() {
     `[Windows x64 安装器](${base}/nexus-north-${version}-x64-setup.exe)`,
     `[Mac Apple Silicon 安装器](${base}/nexus-north-${version}-mac-arm64.dmg)`
   ]
-  const notes = `## Nexus North ${version}\n\n${links.map(link => '- ' + link).join('\n')}\n\nMac: ${mac.macSigned ? 'Developer ID 签名并公证。' : '本地 ad-hoc 签名的内测包，未进行 Apple 公证；自动安装需正式签名版本。'} macOS 仅发布 Apple Silicon，Intel 构建已停止。\n\n下载地址通过 ${source.downloadMirror} 镜像。客户端可点击“检查客户端更新”，更新不会强制重启未保存的工作。`
+  const notes = `## Nexus North ${version}\n\n${links.map(link => '- ' + link).join('\n')}\n\nMac: ${mac.macSigned ? 'Developer ID 签名并公证。' : '本地 ad-hoc 签名的内测包，未进行 Apple 公证；自动安装和桌面通知都需要正式签名版本。'} macOS 仅发布 Apple Silicon，Intel 构建已停止。\n\n下载地址通过 ${source.downloadMirror} 镜像。客户端可点击“检查客户端更新”，更新不会强制重启未保存的工作。`
   const published = await request(`/releases/${release.id}`, 'PATCH', { draft: false, prerelease: false, make_latest: 'true', body: notes })
   summary(`${notes}\n\n[发布页面](${published.html_url})`)
   console.log(`Published ${published.html_url}`)

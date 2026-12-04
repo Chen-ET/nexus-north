@@ -9,6 +9,16 @@
 - 显示通知不修改已读；点击通知且成功站内导航后标记已读。
 - 明确选中桌面渠道的新消息在前台、隐藏和最小化时均可提醒，按消息 ID 去重。Windows 的通知设置仍可抑制弹窗。
 
+## macOS 签名要求
+
+Electron 在 macOS 上使用 UNNotification，系统要求应用具有有效代码签名。未签名二进制调用通知时只触发 `failed`，不会出现在通知中心。
+
+- 当前 GitHub Actions 的 `sign_macos` 默认关闭，产出的 Mac 包标记为 `macSigned: false`，不能用于验收桌面通知。
+- 必须配置 `MAC_CSC_LINK`、`MAC_CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`，运行工作流时开启 `sign_macos`。
+- 安装签名包后，在“系统设置 → 通知 → Nexus North”中允许通知。
+- 客户端设置菜单提供“发送测试通知”和“打开系统通知设置”，用于验证签名和权限。
+- 仅 ad-hoc 签名不能作为发布版通知验收依据。
+
 ## 兼容存储
 
 无需数据库改表。原 `notify_channel` 编码 1/2/3 保持原义。新版编码为 `16 | bits`，站内信=1、钉钉=2、急钉=4、桌面=8，允许 17 至 31 的全部非空组合。比如 24 表示仅桌面，26 表示钉钉+桌面，31 表示全部。

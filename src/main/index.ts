@@ -13,6 +13,8 @@ import { enforceMacInstallLocation } from './mac-install-location'
 import { canDownloadUpdate, downloadPage, downloadAfterConfirmation } from './update-policy'
 import { selectDmg, downloadDmg, verifyDmg, type DmgAsset } from './dmg-update'
 import { NotificationGate } from './desktop-notifications'
+import { isWorkspacePage, shouldPromptWebVersion } from './web-version'
+import { decideUpdateNotice } from './update-notice-policy'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import { readFileSync } from 'node:fs'
@@ -51,6 +53,7 @@ let versionTimer: NodeJS.Timeout | undefined
 let businessHealthTimer: NodeJS.Timeout | undefined
 let businessHealthBusy = false
 let updateReady = false
+let downloadedUpdateVersion = ''
 let installPromptBusy = false
 let updateBusy = false
 let manualUpdateCheckPending = false
@@ -65,7 +68,9 @@ let dmgNotice: Notification | undefined
 let dmgPromptBusy = false
 let updateAvailableVersion = ''
 let lastUpdateNoticeVersion = ''
+let pendingUpdatePrompt = ''
 let updateCenterWindow: BrowserWindow | undefined
+let settingsMenuWindow: BrowserWindow | undefined
 let selectedUpdateSource: UpdateSourceDefinition | undefined
 let updateProgress: UpdateProgressWindow | undefined
 let probeCache: { at: number; probes: UpdateSourceProbe[] } | undefined
@@ -120,7 +125,13 @@ function setupNotificationBridge(): void {
     }
     if (preferences.desktopNotificationsEnabled === false) return true
     if (!Notification.isSupported()) return false
-    const note = new Notification({ title: BRAND.name, body: `${message.title}\n${message.body}`, icon: path.join(app.getAppPath(), BRAND.icon) })
+    const note = new Notification({
+      title: BRAND.name,
+      subtitle: process.platform === 'darwin' ? message.title : undefined,
+      body: `${message.title}\n${message.body}`,
+      icon: path.join(app.getAppPath(), BRAND.icon),
+      ...(process.platform === 'darwin' ? { sound: 'default' } : {})
+    })
     businessNotifications.add(note)
     note.on('close', () => businessNotifications.delete(note))
     note.on('failed', (_event, error) => { businessNotifications.delete(note); log(`桌面通知失败: ${error}`) })
@@ -173,8 +184,7 @@ function hideWorkspaceNavigation(): void {
 }
 function showWorkspaceNavigation(workspace = true): void {
   if (!mainWindow) return
-  if (!workspaceNavView || workspaceNavMode !== workspace) {
-    hideWorkspaceNavigation()
+  if (!workspaceNavView) {
     workspaceNavMode = workspace
     workspaceNavView = new WebContentsView({ webPreferences: { nodeIntegration: false, sandbox: true, contextIsolation: true, partition: 'persist:nexus-north' } })
     workspaceNavView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -188,6 +198,10 @@ function showWorkspaceNavigation(workspace = true): void {
     void workspaceNavView.webContents.loadURL(`desktop://workspace-nav/${workspace ? 'workspace' : ''}`)
       .then(() => refreshClientUpdateBadge())
       .catch(error => log(`工作台导航加载失败: ${error.message}`))
+  } else if (workspaceNavMode !== workspace) {
+    workspaceNavMode = workspace
+    void workspaceNavView.webContents.executeJavaScript(`document.body.classList.toggle('workspace', ${workspace}); true`)
+      .catch(error => log(`工作台导航切换失败: ${error.message}`))
   }
   mainWindow.contentView.removeChildView(workspaceNavView)
   mainWindow.contentView.addChildView(workspaceNavView)
@@ -349,6 +363,14 @@ function stopBusinessHealth(): void {
   if (businessHealthTimer) clearInterval(businessHealthTimer)
   businessHealthTimer = undefined
 }
+/** 当前是否真的停留在 Web 工作台，而不是公司首页、启动页或离线页。 */
+function isWorkspaceActive(): boolean {
+  if (!mainWindow || mainWindow.isDestroyed() || !pageView || pageView.webContents.isDestroyed()) return false
+  try {
+    const url = pageView.webContents.getURL()
+    return isWorkspacePage(url) && isInternalNavigation(url, config)
+  } catch { return false }
+}
 function loadHome(): void {
   if (!mainWindow) return
   startupFinished = true
@@ -367,6 +389,12 @@ function loadHome(): void {
     if (preferences.window?.maximized && !mainWindow!.isMaximized()) mainWindow!.maximize()
     showMain()
     closeSplash()
+    // 启动阶段发现的新版本等首页就绪后再提示，避免弹窗被启动页遮挡。
+    if (pendingUpdatePrompt) {
+      const version = pendingUpdatePrompt
+      pendingUpdatePrompt = ''
+      void promptAvailableUpdate(version).catch(error => log(`更新提示失败: ${String(error)}`))
+    }
     if (!app.isPackaged && process.argv.includes('--smoke-startup')) {
       if (!mainWindow!.isVisible() || splashWindow || !pageView || pageView.getBounds().y !== titlebarHeight()) throw new Error('主窗口切换或内容区域错误')
       log(`STARTUP_SMOKE_OK noMainDuringSplash=true elapsed=${Date.now() - startupAnimationStarted} contentY=${pageView.getBounds().y}`)
@@ -378,6 +406,8 @@ function loadSite(): void {
   if (!mainWindow) return
   stopBusinessHealth()
   failedUrl = ''
+  // 进入工作台会重新加载最新页面，重置基线，避免把刚加载的版本当成“待刷新”再提示一次。
+  lastVersion = ''
   void page().loadURL(config.siteUrl).catch(error => log(`站点加载失败: ${error.message}`))
 }
 async function external(url: string): Promise<void> {
@@ -510,14 +540,29 @@ async function checkWebVersion(manual = false): Promise<void> {
     const data = JSON.parse(text) as { version?: unknown }
     if (typeof data.version !== 'string' || !data.version.trim() || data.version.length > 200) throw new Error('版本文件必须包含有效 version 字符串')
     const changed = Boolean(lastVersion && lastVersion !== data.version)
-    if (!lastVersion) lastVersion = data.version
-    if (changed) {
-      const result = await showAppDialog({
-        type: 'info', title: 'Web 已发布新版本', message: 'Web 已发布新版本', detail: `版本：${data.version}\n请先保存编辑内容、完成上传和生成任务，再刷新。`,
-        buttons: ['稍后', '刷新页面'], defaultId: 0, cancelId: 0
-      }, mainWindow)
-      if (result.response === 1) { lastVersion = data.version; page(focused()).reloadIgnoringCache() }
-    } else if (manual) await showAppDialog({ title: 'Web 版本检测', message: '未检测到 Web 版本变化。', detail: `当前检测基线：${lastVersion}` }, mainWindow)
+    const inWorkspace = isWorkspaceActive()
+    if (!shouldPromptWebVersion(inWorkspace, changed)) {
+      // 首页、启动页、离线页没有可刷新的工作台页面：只更新基线，不弹窗。
+      lastVersion = data.version
+      if (changed) log(`Web 已更新到 ${data.version}，当前不在工作台，仅更新检测基线`)
+      if (manual) {
+        await showAppDialog(inWorkspace
+          ? { title: 'Web 版本检测', message: '未检测到 Web 版本变化。', detail: `当前检测基线：${lastVersion}` }
+          : {
+            title: 'Web 版本检测',
+            message: `Web 版本：${data.version}`,
+            detail: changed
+              ? '检测到版本已更新，但当前在首页或启动页，没有需要刷新的工作台页面；进入工作台时会直接加载最新版本。'
+              : '当前在首页或启动页，没有需要刷新的工作台页面；进入工作台时会加载最新版本。'
+          }, mainWindow)
+      }
+      return
+    }
+    const result = await showAppDialog({
+      type: 'info', title: 'Web 已发布新版本', message: 'Web 已发布新版本', detail: `版本：${data.version}\n请先保存编辑内容、完成上传和生成任务，再刷新。`,
+      buttons: ['稍后', '刷新页面'], defaultId: 0, cancelId: 0
+    }, mainWindow)
+    if (result.response === 1) { lastVersion = data.version; page(focused()).reloadIgnoringCache() }
   } catch (error) {
     log(`Web 版本检测失败: ${String(error)}`)
     if (manual) await showAppDialog({ type: 'warning', title: 'Web 版本检测', message: '无法检测 Web 更新', detail: String(error) }, mainWindow)
@@ -569,7 +614,7 @@ async function fetchMacDmg(asset: DmgAsset, manual: boolean, useProgress = false
         })
       }
     })
-    dmgReady = { asset, file }; updateReady = true; updateDownloading = false; dmgAbort = undefined
+    dmgReady = { asset, file }; updateReady = true; downloadedUpdateVersion = asset.version; updateDownloading = false; dmgAbort = undefined
     if (quitting) return
     log(`Mac DMG 更新已完成完整性校验，版本 ${asset.version}`)
     if (useProgress && updateProgress?.isOpen) updateProgress.ready(asset.version, '打开 DMG')
@@ -598,18 +643,42 @@ function refreshClientUpdateBadge(): void {
     badge.setAttribute('aria-label', ${JSON.stringify(label || '客户端更新')})
   })()`).catch(() => {})
 }
-function announceAvailableUpdate(version: string): void {
+function markUpdateAvailable(version: string): void {
   updateAvailableVersion = version
   refreshTrayMenu()
   refreshClientUpdateBadge()
-  if (lastUpdateNoticeVersion === version || !Notification.isSupported()) return
+}
+function ignoreUpdateVersion(version: string): void {
+  preferences.ignoredUpdateVersion = version
+  savePreferences()
   lastUpdateNoticeVersion = version
+  updateAvailableVersion = ''
   updateNotice?.close()
-  const notice = new Notification({ title: BRAND.name, body: `发现客户端新版本 ${version}，点击后可选择是否下载。`, icon: path.join(app.getAppPath(), BRAND.icon) })
-  updateNotice = notice
-  notice.on('click', () => { showMain(); void openUpdateCenter() })
-  notice.on('close', () => { if (updateNotice === notice) updateNotice = undefined })
-  notice.show()
+  refreshTrayMenu()
+  refreshClientUpdateBadge()
+  log(`已忽略客户端版本 ${version}，出现更新版本后会再次提醒`)
+}
+/**
+ * 自动检查发现新版本时的提示：不静默下载，由用户决定。
+ * “去更新”进入更新中心；“忽略此版本”持久化到偏好，同一版本不再提醒。
+ */
+async function promptAvailableUpdate(version: string): Promise<void> {
+  const decision = decideUpdateNotice(version, preferences.ignoredUpdateVersion, lastUpdateNoticeVersion)
+  if (decision === 'ignore') { updateAvailableVersion = ''; refreshTrayMenu(); refreshClientUpdateBadge(); return }
+  if (decision === 'already-notified') return
+  if (!homeReady) { pendingUpdatePrompt = version; markUpdateAvailable(version); return }
+  lastUpdateNoticeVersion = version
+  markUpdateAvailable(version)
+  updateNotice?.close()
+  showMain()
+  const answer = await showAppDialog({
+    type: 'question', title: '发现客户端更新',
+    message: `发现新版本 ${version}`,
+    detail: `当前版本：${app.getVersion()}。去更新中心可查看版本说明并决定是否下载；忽略后此版本不再提醒，直到出现更新版本。`,
+    buttons: ['忽略此版本', '稍后', '去更新'], defaultId: 2, cancelId: 1
+  }, mainWindow)
+  if (answer.response === 2) { await openUpdateCenter(); return }
+  if (answer.response === 0) ignoreUpdateVersion(version)
 }
 function updateSources(): UpdateSourceDefinition[] {
   try {
@@ -668,12 +737,20 @@ async function chooseUpdateSource(preferredId?: string): Promise<UpdateSourceDef
   const fastest = fastestSource(probes)
   return sources.find(source => source.id === fastest?.id) || sources[0]
 }
+function newerVersion(candidate: string, current: string): boolean {
+  const left = String(candidate || '').split('.').map(value => Number.parseInt(value, 10) || 0)
+  const right = String(current || '').split('.').map(value => Number.parseInt(value, 10) || 0)
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const difference = (left[index] || 0) - (right[index] || 0)
+    if (difference) return difference > 0
+  }
+  return false
+}
 async function checkShellUpdate(manual = false, sourceId?: string, downloadImmediately = false): Promise<void> {
   if (!app.isPackaged || !config.shellUpdateUrl) {
     if (manual) await showAppDialog({ title: '客户端更新', message: '客户端更新尚未启用。', detail: '请使用已配置更新源的安装版；开发模式不执行安装包更新。' }, mainWindow)
     return
   }
-  if (updateReady) { if (manual) await installShellUpdate(); return }
   if (updateBusy || updateDownloading) {
     if (manual && updateBusy && !updateDownloading) {
       manualUpdateCheckPending = true
@@ -694,11 +771,27 @@ async function checkShellUpdate(manual = false, sourceId?: string, downloadImmed
       if (manual) await showAppDialog({ title: '客户端更新', message: '当前客户端已是最新版本。', detail: `当前版本：${app.getVersion()}` }, mainWindow)
       return
     }
-    updateAvailableVersion = result.updateInfo.version
+    const latestVersion = result.updateInfo.version
+    if (updateReady && downloadedUpdateVersion && !newerVersion(latestVersion, downloadedUpdateVersion)) {
+      updateAvailableVersion = downloadedUpdateVersion
+      refreshTrayMenu()
+      refreshClientUpdateBadge()
+      if (manual) {
+        if (downloadImmediately) updateProgress?.ready(downloadedUpdateVersion, dmgReady ? '打开 DMG' : '立即更新')
+        else await installShellUpdate()
+      }
+      return
+    }
+    if (updateReady) {
+      updateReady = false
+      downloadedUpdateVersion = ''
+      updateProgress?.close()
+    }
+    updateAvailableVersion = latestVersion
     refreshTrayMenu()
     refreshClientUpdateBadge()
     const signed = (result.updateInfo as typeof result.updateInfo & { macSigned?: boolean }).macSigned === true
-    const version = result.updateInfo.version
+    const version = latestVersion
     const startDownload = (): void => {
       updateNotice?.close()
       if (!canDownloadUpdate(process.platform, installedMacSigned, signed)) {
@@ -730,7 +823,7 @@ async function checkShellUpdate(manual = false, sourceId?: string, downloadImmed
       }, mainWindow)
       return answer.response === 1
     }, startDownload)
-    if (!manual) announceAvailableUpdate(version)
+    if (!manual) await promptAvailableUpdate(version)
   } catch (error) {
     log(`客户端更新检查失败: ${String(error)}`)
     if (manual) await showAppDialog({ type: 'warning', title: '客户端更新', message: '暂时无法检查客户端更新', detail: `请检查网络或更换更新源。\n当前源：${selectedUpdateSource?.label || config.shellUpdateUrl}\n${String(error).slice(0, 300)}` }, mainWindow)
@@ -778,7 +871,7 @@ function setupUpdater(): void {
     if (updateDownloading) updateProgress?.fail('下载失败，请检查网络或更换更新源后重试。')
   })
   autoUpdater.on('update-downloaded', () => {
-    updateDownloading = false; updateReady = true; updatePercent = 100
+    updateDownloading = false; updateReady = true; downloadedUpdateVersion = updateAvailableVersion; updatePercent = 100
     refreshTrayMenu()
     refreshClientUpdateBadge()
     if (updateProgress?.isOpen) {
@@ -817,17 +910,73 @@ function makeTray(): void {
 function refreshTrayMenu(): void {
   tray?.setContextMenu(buildApplicationMenu())
 }
+function closeSettingsMenu(): void {
+  if (settingsMenuWindow && !settingsMenuWindow.isDestroyed()) settingsMenuWindow.close()
+  settingsMenuWindow = undefined
+}
+function runSettingsCommand(command: string): void {
+  if (command === 'home') { showMain(); loadHome(); return }
+  if (command === 'workspace') { showMain(); loadSite(); return }
+  if (command === 'refresh') { showMain(); if (failedUrl) loadSite(); else pageView?.webContents.reload(); return }
+  if (command === 'notify-toggle') {
+    preferences.desktopNotificationsEnabled = preferences.desktopNotificationsEnabled === false
+    savePreferences(); refreshTrayMenu(); return
+  }
+  if (command === 'test-notification') { sendTestNotification(); return }
+  if (command === 'check-update') { void openUpdateCenter(); return }
+  if (command === 'install-update') { void installShellUpdate(); return }
+  if (command === 'logs') { void shell.openPath(app.getPath('logs')); return }
+  if (command === 'close-ask') { delete preferences.closeBehavior; savePreferences(); refreshTrayMenu(); return }
+  if (command === 'close-tray') { preferences.closeBehavior = 'tray'; savePreferences(); refreshTrayMenu(); return }
+  if (command === 'close-exit') { preferences.closeBehavior = 'exit'; savePreferences(); refreshTrayMenu(); return }
+  if (command === 'quit') { app.quit() }
+}
 function showSettingsMenu(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return
-  const [width] = mainWindow.getContentSize()
-  buildApplicationMenu().popup({ window: mainWindow, x: Math.max(8, width - 360), y: process.platform === 'win32' ? 32 : 50 })
+  if (settingsMenuWindow && !settingsMenuWindow.isDestroyed()) { closeSettingsMenu(); return }
+  const bounds = mainWindow.getBounds()
+  const width = 310
+  const height = 410
+  const workArea = screen.getDisplayMatching(bounds).workArea
+  const x = Math.min(Math.max(workArea.x + 8, bounds.x + bounds.width - width - 14), workArea.x + workArea.width - width - 8)
+  let y = bounds.y + titlebarHeight() + 6
+  if (y + height > workArea.y + workArea.height - 8) y = workArea.y + workArea.height - height - 8
+  const params = new URLSearchParams({
+    notifications: preferences.desktopNotificationsEnabled !== false ? '1' : '0',
+    close: preferences.closeBehavior || 'ask',
+    version: updateAvailableVersion || '',
+    ready: updateReady ? '1' : '0'
+  })
+  const menu = new BrowserWindow({
+    width, height, x, y, parent: mainWindow, modal: false, frame: false, resizable: false,
+    minimizable: false, maximizable: false, fullscreenable: false, show: false, skipTaskbar: true,
+    roundedCorners: true, hasShadow: true, backgroundColor: '#0a1828',
+    webPreferences: {
+      nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+      partition: 'persist:nexus-north'
+    }
+  })
+  settingsMenuWindow = menu
+  menu.setMenu(null)
+  menu.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  menu.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('desktop://action/menu/')) return
+    event.preventDefault()
+    const command = url.slice('desktop://action/menu/'.length)
+    closeSettingsMenu()
+    if (command !== 'close') runSettingsCommand(command)
+  })
+  menu.on('blur', () => { if (!menu.webContents.isDevToolsOpened()) closeSettingsMenu() })
+  menu.on('closed', () => { if (settingsMenuWindow === menu) settingsMenuWindow = undefined })
+  menu.once('ready-to-show', () => { menu.show(); menu.focus() })
+  void menu.loadURL(`desktop://settings-menu/?${params.toString()}`).catch(error => log(`设置菜单加载失败: ${error.message}`))
 }
 async function openUpdateCenter(): Promise<void> {
   if (!mainWindow) return
   if (!updateCenterWindow || updateCenterWindow.isDestroyed()) {
     updateCenterWindow = new BrowserWindow({
       width: 700, height: 610, parent: mainWindow, modal: false, frame: false, resizable: false,
-      minimizable: false, maximizable: false, fullscreenable: false, show: false, backgroundColor: '#0d1f32',
+      minimizable: false, maximizable: false, fullscreenable: false, show: false, backgroundColor: '#0a1828',
       webPreferences: {
         nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
         partition: 'persist:nexus-north', preload: path.join(__dirname, '..', 'preload', 'update-center.cjs')
@@ -886,6 +1035,39 @@ function afterMenuClose(action: () => void): void {
   // can make the first click appear to do nothing on Windows.
   setTimeout(action, 120)
 }
+function sendTestNotification(): void {
+  if (!Notification.isSupported()) {
+    void showAppDialog({ type: 'warning', title: '桌面通知', message: '当前系统不支持桌面通知。' }, mainWindow)
+    return
+  }
+  let reported = false
+  let shown = false
+  const report = (detail: string): void => {
+    if (reported) return
+    reported = true
+    void showAppDialog({ type: 'warning', title: '桌面通知未生效', message: '系统没有显示测试通知', detail }, mainWindow)
+  }
+  const note = new Notification({
+    title: BRAND.name,
+    subtitle: process.platform === 'darwin' ? BRAND.tagline : undefined,
+    body: '桌面通知测试：看到这条消息说明通知权限和签名正常。',
+    silent: false,
+    ...(process.platform === 'darwin' ? { sound: 'default' } : {})
+  })
+  note.once('show', () => { shown = true; log('测试桌面通知已显示') })
+  note.once('failed', (_event, error) => {
+    log(`测试桌面通知失败: ${error}`)
+    report(process.platform === 'darwin'
+      ? `当前 Mac 构建未获得系统通知授权，或应用未使用 Developer ID 签名。\n\n线上清单显示该包为未签名版本。macOS 的 UNNotification 要求有效代码签名；请改用已签名并公证的 Mac 构建，并在“系统设置 → 通知 → Nexus North”中允许通知。\n\n${String(error)}`
+      : String(error))
+  })
+  note.show()
+  setTimeout(() => {
+    if (!reported && !shown) report(process.platform === 'darwin'
+      ? '如果通知中心没有出现，请打开“系统设置 → 通知 → Nexus North”，确认允许通知，并检查当前包是否为 Developer ID 签名版本。'
+      : '请检查 Windows 系统通知设置。')
+  }, 1800).unref()
+}
 function buildApplicationMenu(): Menu {
   return Menu.buildFromTemplate([
     { label: '进入工作台', click: () => { showMain(); loadSite() } }, { label: '公司首页', click: () => { showMain(); loadHome() } },
@@ -894,7 +1076,8 @@ function buildApplicationMenu(): Menu {
     { label: '桌面业务通知', type: 'checkbox', checked: preferences.desktopNotificationsEnabled !== false, click: item => {
       preferences.desktopNotificationsEnabled = item.checked; savePreferences(); refreshTrayMenu()
     } },
-    
+    { label: '发送测试通知', click: () => afterMenuClose(sendTestNotification) },
+    ...(process.platform === 'darwin' ? [{ label: '打开系统通知设置', click: () => { void shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension') } }] : []),
     { label: updateAvailableVersion ? `检查客户端更新（${updateAvailableVersion}）` : '检查客户端更新', click: () => afterMenuClose(() => { void openUpdateCenter() }) },
     { label: '安装已下载的更新', click: () => afterMenuClose(() => { void installShellUpdate() }) },
     { label: '打开日志目录', click: () => { void shell.openPath(app.getPath('logs')) } },
@@ -913,9 +1096,19 @@ function registerDesktopProtocol(): void {
   session.fromPartition('persist:nexus-north').protocol.handle('desktop', request => {
     const local = new URL(request.url)
     if (local.hostname === 'assets' && local.pathname === '/app.png') return net.fetch(pathToFileURL(path.join(app.getAppPath(), BRAND.icon)).href)
+    if (local.hostname === 'settings-menu') {
+      const files: Record<string, string> = { '/': 'menu.html', '/menu.css': 'menu.css', '/menu.js': 'menu.js' }
+      const file = files[local.pathname] || ''
+      if (!file) return new Response('', { status: 404 })
+      const contentType = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8'
+      return new Response(readFileSync(path.join(rendererRoot, 'settings-menu', file)), { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } })
+    }
+    if (local.hostname === 'shared' && local.pathname === '/glass-theme.css') {
+      return new Response(readFileSync(path.join(rendererRoot, 'shared', 'glass-theme.css')), { headers: { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-store' } })
+    }
     if (local.hostname === 'home') {
       const files: Record<string, string> = {
-        '/': 'index.html', '/styles.css': 'styles.css', '/home.js': 'home.js',
+        '/': 'index.html', '/styles.css': 'styles.css', '/effects.css': 'effects.css', '/effects.js': 'effects.js', '/home.js': 'home.js',
         '/assets/workspace.svg': 'assets/workspace.svg', '/assets/guide.svg': 'assets/guide.svg', '/assets/security.svg': 'assets/security.svg'
       }
       const file = files[local.pathname] || ''
@@ -983,10 +1176,10 @@ async function start(): Promise<void> {
   const primary = screen.getPrimaryDisplay().workArea
   const bounds = restoreBounds(preferences.window?.bounds, screen.getAllDisplays().map(display => display.workArea), primary)
   mainWindow = new BrowserWindow({
-    ...bounds, title: BRAND.name, minWidth: Math.min(1000, bounds.width), minHeight: Math.min(680, bounds.height), show: false, backgroundColor: '#526582', 
+    ...bounds, title: BRAND.name, minWidth: Math.min(1000, bounds.width), minHeight: Math.min(680, bounds.height), show: false, backgroundColor: '#26364b', 
     icon: path.join(app.getAppPath(), BRAND.icon),
     ...(process.platform === 'win32'
-      ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#60668c', symbolColor: '#edf6ff', height: 32 } }
+      ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#22333f', symbolColor: '#edf6ff', height: 32 } }
       : process.platform === 'darwin'
         ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 12 } }
         : {}),
@@ -1181,7 +1374,12 @@ async function start(): Promise<void> {
           hint: document.querySelector('#hint').textContent
         })`)
         log(`UPDATE_CENTER_EARLY ${JSON.stringify(early)}`)
-        if (early.rows < 4 || early.version !== '0.2.44') throw new Error('更新中心未立即显示基础信息')
+        if (process.env.NEXUS_UPDATE_SCREENSHOT) {
+          const { mkdirSync, writeFileSync } = await import('node:fs')
+          mkdirSync(process.env.NEXUS_UPDATE_SCREENSHOT, { recursive: true })
+          writeFileSync(path.join(process.env.NEXUS_UPDATE_SCREENSHOT, 'update-center.png'), (await updateCenterWindow!.webContents.capturePage()).toPNG())
+        }
+        if (early.rows < 4 || !early.version) throw new Error('更新中心未立即显示基础信息')
         await new Promise(resolve => setTimeout(resolve, 9000))
         const snapshot = await updateCenterWindow!.webContents.executeJavaScript(`(async () => {
           const first = { rows: document.querySelectorAll('.source-row').length, page: document.querySelector('#page-label').textContent }
@@ -1317,6 +1515,8 @@ if (process.platform === 'darwin' && app.isPackaged) {
     else if (result === 'exit') app.quit()
   }).catch(startupFailure)
 } else startSingleInstance()
+
+
 
 
 

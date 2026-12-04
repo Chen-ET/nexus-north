@@ -19,7 +19,7 @@ on:
         type: string
         default: ''
       sign_macos:
-        description: Developer ID sign and notarize macOS packages
+        description: Developer ID sign and notarize macOS packages (required for desktop notifications)
         type: boolean
         default: false
 permissions:
@@ -120,6 +120,9 @@ jobs:
       - run: node scripts/ci-release.cjs stamp
       - run: npm test
       - run: npm run smoke:notifications
+      - name: Warn unsigned macOS build
+        if: ${{ !inputs.sign_macos }}
+        run: echo "::warning title=macOS 通知不可用::未签名 macOS 构建不会显示桌面通知。请开启 sign_macos 并配置 Apple Developer ID 凭据。"
       - name: Build macOS packages
         env:
           CSC_LINK: ${{ inputs.sign_macos && secrets.MAC_CSC_LINK || '' }}

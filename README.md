@@ -78,6 +78,7 @@ docs/            架构与运维说明
 - `Ctrl+R` 刷新；`Ctrl+Shift+R` 强制刷新。故障页使用同样快捷键重新访问入口。
 - 正在运行的页面不会自动替换。可开启版本文件检测，在原生提示中选择稍后或刷新，避免强制中断编辑和生成任务。
 - 检测使用首次成功读取的版本作为本次运行基线；后续版本变化才提示。它不会读取或判断页面内部实际构建版本，也不会绕过站点自身的 Service Worker 缓存。
+- 版本提示只对已实际打开的 Web 工作台生效。停在中国公司首页、启动页或离线页时，检测只静默更新基线，不弹窗；进入工作台会加载最新页面并重置基线，避免把刚打开的版本再提示一次。在首页手动触发“检查更新”只显示当前版本信息，不出现刷新按钮。
 
 完整步骤见 [Web 版本提示配置](docs/web-version.md)。可由现有 CI 在每次 Web 发布时生成以下内容，部署到同域的 `/desktop-version.json`，并将对应完整地址写入 `webVersionUrl`：
 
@@ -133,9 +134,9 @@ docs/            架构与运维说明
 - Windows 确认后下载 EXE，完成后直接弹出“更新下载完成，是否立即安装？”，提供稍后/立即安装；无需另点设置菜单。Mac 内测版本确认后下载对应架构 DMG，校验通过后提示打开，由用户按系统提示替换应用。
 - Windows 安装器只精确检测安装目录下的客户端 EXE，避免同目录安装器或提权助手引起“仅剩安装进程仍要求关闭”的误报。
 - 正式签名 Mac 保留原生更新安装路径，同样需要用户确认下载与安装。
-- 启动后及每四小时后台检查只提醒，不下载安装包。显式设置空的 `shellUpdateUrl` 可以关闭更新。
+- 启动后及每四小时后台检查只提醒，不下载安装包。发现新版本会弹出“忽略此版本 / 稍后 / 去更新”提示，选择“去更新”进入更新中心，选择“忽略此版本”后该版本不再自动提醒（更高版本仍会提示）。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
-GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.43。包含直接下载、进度窗口和多源更新中心的 v0.2.44 已在本地完整构建；运行 GitHub Actions，或按 [0.2.44 手工发布说明](release/README-0.2.44.md) 上传 Release 后即可自动更新。
+GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.62，Mac 包为未签名版本。包含深蓝玻璃主题、标题栏配色和弹窗统一的 v0.2.64 已在本地完整构建；运行 GitHub Actions，或按 [0.2.64 手工发布说明](release/README-0.2.64.md) 上传 Release 后即可自动更新。
 
 ## 验证与打包
 
@@ -167,7 +168,7 @@ npm run dist:win -- --publish never
 
 Mac 安装版必须先移入“应用程序”目录才能进入业务页面。从 DMG、下载目录等位置打开会提示“移到应用程序并重新打开 / 退出”；取消或移动失败则退出，同名替换需再次确认，旧版运行中则要求先退出。Windows 和开发模式不受影响。
 
-在 Mac 上执行 `npm run dist:mac:arm64 -- --publish never` 生成正式发布的 Apple Silicon DMG 与 ZIP。Intel 如需本地测试可执行 `npm run dist:mac:x64 -- --publish never`，但 CI 不再构建或发布该架构。默认使用本地 ad-hoc 签名，正式 Developer ID 签名与公证需配置 Apple 凭据。
+在 Mac 上执行 `npm run dist:mac:arm64 -- --publish never` 生成正式发布的 Apple Silicon DMG 与 ZIP。Intel 如需本地测试可执行 `npm run dist:mac:x64 -- --publish never`，但 CI 不再构建或发布该架构。默认使用本地 ad-hoc 签名，正式 Developer ID 签名与公证需配置 Apple 凭据。macOS 桌面通知要求有效代码签名，未签名或仅 ad-hoc 的包不会显示通知，需开启 `sign_macos` 后重新构建。
 
 当前 Windows 主机不能通过 electron-builder 直接构建 Mac 包。额外提供的 `release/macos-preview/*-unsigned.zip` 是校验官方运行时后组装的未签名预览，保留 UNIX 执行位和框架链接，需转交测试 Mac 完成本地签名和真机验证。不能将结构校验当作启动或公证验收。
 
