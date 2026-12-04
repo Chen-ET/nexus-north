@@ -10,7 +10,20 @@ const pageLabel = document.querySelector('#page-label')
 const prevPage = document.querySelector('#prev-page')
 const nextPage = document.querySelector('#next-page')
 const PAGE_SIZE = 4
-let state = { probeId: '', mode: 'auto', selectedId: '', recommendedId: '', probes: [], page: 0, probing: false, received: 0, total: 0 }
+let state = { probeId: '', currentVersion: '', mode: 'auto', selectedId: '', recommendedId: '', probes: [], page: 0, probing: false, received: 0, total: 0 }
+
+function compareVersion(left, right) {
+  const a = String(left || '').split('.').map(value => Number.parseInt(value, 10) || 0)
+  const b = String(right || '').split('.').map(value => Number.parseInt(value, 10) || 0)
+  for (let index = 0; index < Math.max(a.length, b.length); index++) {
+    const difference = (a[index] || 0) - (b[index] || 0)
+    if (difference) return difference
+  }
+  return 0
+}
+function isNewer(probe) {
+  return Boolean(probe?.ok && probe.version && compareVersion(probe.version, state.currentVersion) > 0)
+}
 let bufferedProbes = []
 let bufferedComplete = null
 
@@ -41,7 +54,8 @@ function updateSelection() {
   }
   const selectedSource = state.mode === 'auto' ? state.recommendedId : state.selectedId
   const selected = state.probes.find(probe => probe.id === selectedSource)
-  runButton.disabled = state.probing || !selected?.ok
+  runButton.disabled = state.probing || !isNewer(selected)
+  runButton.textContent = state.probing ? '正在检查更新' : (selected?.ok && !isNewer(selected) ? '当前已是最新版本' : '检查并下载更新')
   prevPage.disabled = state.page <= 0
   nextPage.disabled = state.page >= pageCount() - 1
   pageLabel.textContent = `${state.page + 1} / ${pageCount()}`
@@ -122,6 +136,7 @@ function choose(mode, id) {
   const selectedId = mode === 'auto' ? state.recommendedId : state.selectedId
   if (mode === 'manual' && selectedId) state.page = pageOf(selectedId)
   renderPage()
+  updateHint()
 }
 
 function updateHint() {
@@ -135,10 +150,23 @@ function updateHint() {
     hint.classList.add('error')
     return
   }
+  if (!state.probes.some(isNewer)) {
+    hint.textContent = `当前客户端已是最新版本（${state.currentVersion || '未知'}）。`
+    hint.classList.remove('error')
+    return
+  }
   const recommended = state.probes.find(probe => probe.id === state.recommendedId)
-  hint.textContent = state.mode === 'auto'
-    ? `已自动选择延迟最低的 ${recommended.label}。`
-    : '已锁定手动选择的更新源。'
+  if (state.mode === 'manual') {
+    const selected = state.probes.find(probe => probe.id === state.selectedId)
+    if (!isNewer(selected)) {
+      hint.textContent = `该源版本为 ${selected?.version || '未知'}，已是最新；请选择其他更新源。`
+      hint.classList.remove('error')
+      return
+    }
+    hint.textContent = '已锁定手动选择的更新源。'
+  } else {
+    hint.textContent = `已自动选择延迟最低的 ${recommended.label}。`
+  }
   hint.classList.remove('error')
 }
 
@@ -153,7 +181,8 @@ function applyProbe(probe) {
 
 function finishProbe(result) {
   state.probing = false
-  state.recommendedId = result.recommendedId || ''
+  const newer = state.probes.filter(isNewer).sort((left, right) => (left.latencyMs || 0) - (right.latencyMs || 0))
+  state.recommendedId = newer[0]?.id || result.recommendedId || ''
   if (state.mode === 'auto' && state.recommendedId) state.selectedId = state.recommendedId
   refreshButton.disabled = false
   renderPage()
@@ -162,7 +191,7 @@ function finishProbe(result) {
 
 function startProbe(data) {
   state = {
-    probeId: data.probeId, mode: data.mode === 'manual' ? 'manual' : 'auto',
+    probeId: data.probeId, currentVersion: data.currentVersion || '', mode: data.mode === 'manual' ? 'manual' : 'auto',
     selectedId: data.selectedId || '', recommendedId: '',
     probes: (data.sources || []).map(source => ({ ...source, pending: true, ok: false })),
     page: 0, probing: true, received: 0, total: (data.sources || []).length

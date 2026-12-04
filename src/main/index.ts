@@ -31,10 +31,13 @@ function page(win?: BrowserWindow): Electron.WebContents {
   if ((!win || win === mainWindow) && pageView) return pageView.webContents
   return (win ?? mainWindow!).webContents
 }
+function titlebarHeight(): number {
+  return process.platform === 'win32' ? 32 : process.platform === 'darwin' ? 38 : 0
+}
 function layoutPage(): void {
   if (!mainWindow || !pageView) return
   const [width, height] = mainWindow.getContentSize()
-  const top = process.platform === 'win32' ? 32 : 0
+  const top = titlebarHeight()
   pageView.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) })
 }
 let mainWindow: BrowserWindow | undefined
@@ -158,7 +161,7 @@ function endLoading(): void {
 function positionWorkspaceNavigation(): void {
   if (!mainWindow || !workspaceNavView) return
   const [width] = mainWindow.getContentSize()
-  if (process.platform === 'win32') workspaceNavView.setBounds({ x: 0, y: 0, width, height: 32 })
+  if (process.platform === 'win32' || process.platform === 'darwin') workspaceNavView.setBounds({ x: 0, y: 0, width, height: titlebarHeight() })
   else workspaceNavView.setBounds({ x: Math.max(14, width - 140), y: 12, width: 126, height: 36 })
 }
 function hideWorkspaceNavigation(): void {
@@ -198,7 +201,7 @@ function beginLoading(): void {
   loadingView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   loadingView.webContents.on('will-navigate', event => event.preventDefault())
   mainWindow.contentView.addChildView(loadingView)
-  const resize = () => { if (mainWindow && loadingView) { const [width, height] = mainWindow.getContentSize(); const top = process.platform === 'win32' ? 32 : 0; loadingView.setBounds({ x: 0, y: top, width, height: height - top }) } }
+  const resize = () => { if (mainWindow && loadingView) { const [width, height] = mainWindow.getContentSize(); const top = titlebarHeight(); loadingView.setBounds({ x: 0, y: top, width, height: height - top }) } }
   resize()
   const view = loadingView
   void view.webContents.loadURL('desktop://loading/').catch(error => {
@@ -354,7 +357,7 @@ function loadHome(): void {
   startupTimer = undefined
   startupDelay = undefined
   hideWorkspaceNavigation()
-  if (process.platform === 'win32') showWorkspaceNavigation(false)
+  showWorkspaceNavigation(false)
   failedUrl = ''
   homeReady = false
   void page().loadURL('desktop://home/').then(async () => {
@@ -365,7 +368,7 @@ function loadHome(): void {
     showMain()
     closeSplash()
     if (!app.isPackaged && process.argv.includes('--smoke-startup')) {
-      if (!mainWindow!.isVisible() || splashWindow || !pageView || pageView.getBounds().y !== (process.platform === 'win32' ? 32 : 0)) throw new Error('主窗口切换或内容区域错误')
+      if (!mainWindow!.isVisible() || splashWindow || !pageView || pageView.getBounds().y !== titlebarHeight()) throw new Error('主窗口切换或内容区域错误')
       log(`STARTUP_SMOKE_OK noMainDuringSplash=true elapsed=${Date.now() - startupAnimationStarted} contentY=${pageView.getBounds().y}`)
       app.quit()
     }
@@ -450,7 +453,7 @@ function showFailure(code: number | string): void {
   log(`页面连接失败: ${problem.code} ${problem.title}`)
   endLoading()
   hideWorkspaceNavigation()
-  if (process.platform === 'win32') showWorkspaceNavigation(false)
+  showWorkspaceNavigation(false)
   failedUrl = config.siteUrl
   if (mainWindow && !mainWindow.isDestroyed()) void page().loadURL('desktop://offline/').catch(error => log(error.message))
 }
@@ -949,7 +952,7 @@ function registerDesktopProtocol(): void {
       return new Response(readFileSync(path.join(rendererRoot, 'update', file)), { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } })
     }
     if (local.hostname === 'workspace-nav' && (local.pathname === '/' || local.pathname === '/workspace')) {
-      const mode = process.platform === 'win32' ? 'titlebar' : 'floating'
+      const mode = process.platform === 'win32' ? 'titlebar' : process.platform === 'darwin' ? 'titlebar mac-titlebar' : 'floating'
       const workspace = local.pathname === '/workspace' ? ' workspace' : ''
       const html = readFileSync(path.join(rendererRoot, 'workspace-nav', 'workspace-nav.html'), 'utf8').replace('<body>', `<body class="${mode}${workspace}">`)
       return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })
@@ -982,7 +985,11 @@ async function start(): Promise<void> {
   mainWindow = new BrowserWindow({
     ...bounds, title: BRAND.name, minWidth: Math.min(1000, bounds.width), minHeight: Math.min(680, bounds.height), show: false, backgroundColor: '#526582', 
     icon: path.join(app.getAppPath(), BRAND.icon),
-    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#60668c', symbolColor: '#edf6ff', height: 32 } } : {}),
+    ...(process.platform === 'win32'
+      ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#60668c', symbolColor: '#edf6ff', height: 32 } }
+      : process.platform === 'darwin'
+        ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 12 } }
+        : {}),
     webPreferences: {
       nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false,
       partition: 'persist:nexus-north', backgroundThrottling: false,
@@ -1001,12 +1008,12 @@ async function start(): Promise<void> {
   mainWindow.on('move', scheduleSave)
   mainWindow.on('maximize', scheduleSave)
   mainWindow.on('unmaximize', scheduleSave)
-  mainWindow.on('resize', () => { layoutPage(); positionWorkspaceNavigation(); if (loadingView && mainWindow) { const [width, height] = mainWindow.getContentSize(); const top = process.platform === 'win32' ? 32 : 0; loadingView.setBounds({ x: 0, y: top, width, height: height - top }) } })
+  mainWindow.on('resize', () => { layoutPage(); positionWorkspaceNavigation(); if (loadingView && mainWindow) { const [width, height] = mainWindow.getContentSize(); const top = titlebarHeight(); loadingView.setBounds({ x: 0, y: top, width, height: height - top }) } })
   mainWindow.once('ready-to-show', () => { if (smoke || homeReady) mainWindow?.show() })
   page().on('did-start-navigation', (_event, url, inPlace, isMainFrame) => {
     if (isMainFrame && !inPlace) resetNotificationContext(null)
     if (isMainFrame && !inPlace && isInternalNavigation(url, config)) { beginLoading(); showWorkspaceNavigation() }
-    else if (isMainFrame && !inPlace) { if (process.platform === 'win32') showWorkspaceNavigation(false); else hideWorkspaceNavigation() }
+    else if (isMainFrame && !inPlace) { showWorkspaceNavigation(false) }
   })
   page().on('did-navigate', (_event, url, responseCode) => {
     if (isInternalNavigation(url, config) && responseCode >= 400) showFailure(responseCode)
@@ -1310,5 +1317,6 @@ if (process.platform === 'darwin' && app.isPackaged) {
     else if (result === 'exit') app.quit()
   }).catch(startupFailure)
 } else startSingleInstance()
+
 
 
