@@ -1299,11 +1299,31 @@ async function fetchReleaseNotes(feed: string): Promise<ReleaseNotes | null> {
     return null
   }
 }
-/** 依次尝试延迟最低的可用源；旧版本若没有 release-notes.json 会自动落到下一个源。 */
-async function probeReleaseNotes(probes: UpdateSourceProbe[]): Promise<ReleaseNotes | null> {
-  const candidates = probes.filter(probe => probe.ok).sort((left, right) => (left.latencyMs || 0) - (right.latencyMs || 0)).slice(0, 3)
-  for (const candidate of candidates) {
-    const notes = await fetchReleaseNotes(candidate.feed)
+const releaseNotesCache = new Map<string, ReleaseNotes | null>()
+/**
+ * 更新说明与安装包走同一批镜像：优先探测成功的低延迟源，失败再退到官方直连；
+ * 镜像站能访问时不会只依赖 GitHub。
+ */
+async function probeReleaseNotes(probes: UpdateSourceProbe[], preferredFeed?: string): Promise<ReleaseNotes | null> {
+  const feeds: string[] = []
+  const push = (feed: string | undefined): void => {
+    if (!feed) return
+    if (!feed.startsWith('https://')) return
+    if (!feeds.includes(feed)) feeds.push(feed)
+  }
+  push(preferredFeed)
+  for (const probe of probes.filter(item => item.ok).sort((left, right) => (left.latencyMs || 0) - (right.latencyMs || 0))) push(probe.feed)
+  // 探测失败可能只是 latest.yml 瞬时超时，说明文件仍值得再试一次官方源。
+  push(probes.find(probe => probe.official)?.feed)
+  for (const probe of probes) push(probe.feed)
+  for (const feed of feeds.slice(0, 5)) {
+    if (releaseNotesCache.has(feed)) {
+      const cached = releaseNotesCache.get(feed)
+      if (cached) return cached
+      continue
+    }
+    const notes = await fetchReleaseNotes(feed)
+    releaseNotesCache.set(feed, notes)
     if (notes) return notes
   }
   return null
@@ -1903,7 +1923,7 @@ async function openUpdateCenter(): Promise<void> {
   if (!mainWindow) return
   if (!updateCenterWindow || updateCenterWindow.isDestroyed()) {
     updateCenterWindow = new BrowserWindow({
-      width: 700, height: 610, parent: mainWindow, modal: false, frame: false, resizable: false,
+      width: 760, height: 700, parent: mainWindow, modal: false, frame: false, resizable: true, minWidth: 640, minHeight: 520,
       minimizable: false, maximizable: false, fullscreenable: false, show: false, backgroundColor: '#0a1828',
       webPreferences: {
         nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
@@ -1933,7 +1953,8 @@ function setupUpdateCenterIpc(): void {
       if (alive()) contents.send('update-center:probe-result', { probeId, probe })
     }, true).then(async probes => {
       if (alive()) contents.send('update-center:probe-complete', { probeId, recommendedId: fastestSource(probes)?.id || '' })
-      const notes = await probeReleaseNotes(probes)
+      // 优先使用推荐源（通常是当前最快镜像）的说明，避免只读 GitHub。
+      const notes = await probeReleaseNotes(probes, fastestSource(probes)?.feed)
       if (alive()) contents.send('update-center:notes', { probeId, notes })
     }).catch(error => {
       log(`更新源探测失败: ${String(error)}`)
@@ -2592,6 +2613,38 @@ async function start(): Promise<void> {
       if (!bubbleVisible || !hiddenAfterMinimize || !state.restored || !state.bubbleGone) throw new Error('悬浮球行为不正确')
       if (size.width < 1200) throw new Error('工单窗口默认宽度未与 Web 对齐')
       composeWin.close()
+    }
+    if (process.argv.includes('--smoke-update-center')) {
+      await openUpdateCenter()
+      await new Promise(resolve => setTimeout(resolve, 1200))
+      const center = updateCenterWindow
+      if (!center || center.isDestroyed()) throw new Error('更新中心未打开')
+      const layout = await center.webContents.executeJavaScript(`(() => {
+        const main = document.querySelector('main')
+        const footer = document.querySelector('footer')
+        // 注入长说明，确保内容确实溢出、需要滚动。
+        const card = document.querySelector('#notes-card')
+        if (card) { card.hidden = false; const body = document.querySelector('#notes-body'); if (body) body.textContent = '长更新说明 '.repeat(400) }
+        footer.scrollIntoView({ block: 'end' })
+        const rect = footer.getBoundingClientRect()
+        return {
+          scrollable: main.scrollHeight > main.clientHeight,
+          footerVisible: rect.bottom <= window.innerHeight + 1 && rect.top >= 0,
+          footerBottom: Math.round(rect.bottom),
+          viewport: window.innerHeight
+        }
+      })()`)
+      log(`UPDATE_CENTER_SMOKE ${JSON.stringify(layout)}`)
+      if (!layout.scrollable) throw new Error('更新内容超长时应可滚动')
+      if (!layout.footerVisible) throw new Error('更新中心底部按钮不可见')
+      if (process.env.NEXUS_UPDATE_SCREENSHOT) {
+        try {
+          const { mkdirSync, writeFileSync } = await import('node:fs')
+          mkdirSync(process.env.NEXUS_UPDATE_SCREENSHOT, { recursive: true })
+          writeFileSync(path.join(process.env.NEXUS_UPDATE_SCREENSHOT, 'update-center.png'), (await center.webContents.capturePage()).toPNG())
+        } catch (error) { log(`更新中心截图失败: ${String(error)}`) }
+      }
+      center.close()
     }
     if (process.argv.includes('--smoke-notify-off')) {
       const saved = preferences.desktopNotificationsEnabled

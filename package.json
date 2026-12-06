@@ -1,6 +1,6 @@
 {
   "name": "nexus-north",
-  "version": "0.2.118",
+  "version": "0.3.0",
   "description": "Nexus North 独立桌面工作空间",
   "private": true,
   "author": "Nexus North",
@@ -10,6 +10,8 @@
   },
   "scripts": {
     "build": "node scripts/clean-dist.cjs && tsc",
+    "clean:dist": "node scripts/clean-dist.cjs",
+    "clean:dev-shortcut": "node scripts/dev-shortcut.cjs",
     "typecheck": "tsc --noEmit",
     "start": "npm run build && node scripts/run.cjs",
     "test": "npm run build && node --test --test-concurrency=1 tests/unit/*.test.cjs tests/integration/*.test.cjs",

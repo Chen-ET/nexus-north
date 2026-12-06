@@ -2,6 +2,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const yaml = require('js-yaml')
+const { buildReleaseBody } = require('./release-notes.cjs')
 const { createVersion, compareVersions, validateRepository, assetName, mergeMetadata } = require('./release-metadata.cjs')
 const root = path.resolve(__dirname, '..')
 const source = require('../config/update-source.json')
@@ -82,8 +83,7 @@ async function prepare() {
   if (!commits.length) throw new Error('Initialize the download repository with a README')
   const latest = await request('/releases/latest', 'GET', undefined, true)
   if (latest && compareVersions(version, String(latest.tag_name).replace(/^v/, '')) <= 0) {
-    if (process.env.REQUESTED_VERSION) throw new Error('release_version must exceed the published version')
-    version = createVersion(String(latest.tag_name).replace(/^v/, ''), 1, '')
+    throw new Error(`版本 ${version} 不高于线上最新版本 ${String(latest.tag_name).replace(/^v/, '')}；请先提升 package.json 的 version 再重新运行`)
   }
   output('version', version)
   const exists = await request(`/releases/tags/v${version}`, 'GET', undefined, true)
@@ -145,7 +145,8 @@ async function publish() {
     `[Windows x64 安装器](${base}/nexus-north-${version}-x64-setup.exe)`,
     `[Mac Apple Silicon 安装器](${base}/nexus-north-${version}-mac-arm64.dmg)`
   ]
-  const notes = `## Nexus North ${version}\n\n${links.map(link => '- ' + link).join('\n')}\n\nMac: ${mac.macSigned ? 'Developer ID 签名并公证。' : '本地 ad-hoc 签名的内测包，未进行 Apple 公证；自动安装和桌面通知都需要正式签名版本。'} macOS 仅发布 Apple Silicon，Intel 构建已停止。\n\n下载地址通过 ${source.downloadMirror} 镜像。客户端可点击“检查客户端更新”，更新不会强制重启未保存的工作。`
+  // 版本说明由 release-notes/<version>.md 维护，缺失时回退 default.md。
+  const notes = buildReleaseBody({ version, links, macSigned: Boolean(mac.macSigned), downloadMirror: source.downloadMirror })
   // 更新中心读取该文件展示版本说明；与 latest.yml 同目录、同镜像。
   await upload(release, 'release-notes.json', Buffer.from(JSON.stringify({ version, notes, publishedAt: new Date().toISOString() }, null, 2)))
   const published = await request(`/releases/${release.id}`, 'PATCH', { draft: false, prerelease: false, make_latest: 'true', body: notes })

@@ -11,13 +11,11 @@ function compareVersions(a, b) {
   return 0
 }
 function createVersion(base, runNumber, requested) {
-  const parts = versionParts(base)
+  // 默认直接使用 package.json 中的版本，保证 CI 与本地一致；
+  // 只有显式传入 REQUESTED_VERSION 时才覆盖，且不得低于源码版本。
   if (requested) { versionParts(requested); if (compareVersions(requested, base) < 0) throw new Error('Version is below source version'); return requested }
-  const run = Number(runNumber)
-  if (!Number.isSafeInteger(run) || run < 1) throw new Error('Invalid workflow run number')
-  const version = `${parts[0]}.${parts[1]}.${parts[2] + run}`
-  versionParts(version)
-  return version
+  versionParts(base)
+  return base
 }
 function validateRepository(repository) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error('Invalid release repository')

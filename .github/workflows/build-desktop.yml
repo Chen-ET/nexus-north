@@ -15,7 +15,7 @@ on:
         type: boolean
         default: true
       release_version:
-        description: Optional major.minor.patch version; leave blank for automatic version
+        description: 可选版本号；留空直接使用 package.json 的 version（与本地一致），不得低于已发布版本
         type: string
         default: ''
       sign_macos:

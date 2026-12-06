@@ -46,8 +46,9 @@ tests/
   unit/          纯逻辑单元测试
   integration/   安装器、发布、工作流与桌面集成测试
 docs/
-  releases/      逐版本发布记录（按日期命名）与索引
+  releases/      逐版本开发记录（按日期命名）与索引
   assets/        文档用截图
+release-notes/   面向用户的版本说明（一个版本一个 md，CI 按版本号取用）
 dist/            编译输出（git 忽略）
 release/         安装包与更新元数据（git 忽略）
 artifacts/       本地冒烟临时产物（git 忽略，可随时删除）
@@ -170,9 +171,11 @@ artifacts/       本地冒烟临时产物（git 忽略，可随时删除）
 - 正式签名 Mac 保留原生更新安装路径，同样需要用户确认下载与安装。
 - 启动后及每四小时后台检查只提醒，不下载安装包。发现新版本会弹出“忽略此版本 / 稍后 / 去更新”提示，选择“去更新”进入更新中心，选择“忽略此版本”后该版本不再自动提醒（更高版本仍会提示）。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
-GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.91，Mac 包为未签名版本。包含桌面端登录（desktop-api）、标题栏账号信息与退出登录修复、客服工单连续录入悬浮窗、附件图片预览和网页右键菜单的 **v0.2.118** 已在本地构建出 Windows 安装包（`release/nexus-north-0.2.118-x64-setup.exe`）；发布到 GitHub Release 后即可自动更新，Mac 包需在 macOS 或 Actions 上构建。
+GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.91，Mac 包为未签名版本。包含桌面端登录（desktop-api）、标题栏账号信息与退出登录修复、客服工单连续录入悬浮窗、附件图片预览和网页右键菜单的 **v0.3.0** 已在本地构建出 Windows 安装包（`release/nexus-north-0.3.0-x64-setup.exe`）；发布到 GitHub Release 后即可自动更新，Mac 包需在 macOS 或 Actions 上构建。
 
 ## 验证与打包
+
+> 开发版 `electron.exe` 会被 Windows 记进“开始菜单 → 最近添加（Electron）”。`npm start` / `scripts/run.cjs` 会在启动和退出时自动清理，也可手动执行 `npm run clean:dev-shortcut`。
 
 ```powershell
 npm test

@@ -11,6 +11,10 @@
 | [desktop-notifications.md](desktop-notifications.md) | 按业务渠道显示桌面通知 |
 | [macos-build.md](macos-build.md) | macOS 构建、签名与安装位置约束 |
 
+## 面向用户的版本说明
+
+更新中心与 GitHub Release 的正文来自仓库根目录的 [release-notes/](../release-notes/README.md)：一个版本一个 md，CI 按实际版本号取用，缺失时回退 default.md。
+
 ## 发布记录
 
 - 索引：[releases/README.md](releases/README.md)
