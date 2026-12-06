@@ -1,6 +1,6 @@
 const {test}=require('node:test')
 const assert=require('node:assert/strict')
-const {confirmUpdateInstall}=require('../../dist/main/update-install')
+const {confirmUpdateInstall}=require('../../dist/main/updates/update-install')
 test('下载完成后直接询问安装，稍后和关闭不安装，确认后调用安装',async()=>{
   let installs=0
   for(const response of [0,-1,1]){

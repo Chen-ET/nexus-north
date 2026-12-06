@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { buildPageContextMenu } = require('../../dist/main/context-menu.js')
+const { buildPageContextMenu } = require('../../dist/main/features/context-menu.js')
 
 const base = { isEditable: false, selectionText: '', linkURL: '', mediaType: 'none', srcURL: '' }
 const actions = items => items.filter(item => item.action).map(item => item.action)

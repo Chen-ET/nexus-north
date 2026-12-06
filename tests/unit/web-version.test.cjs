@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { isWorkspacePage, shouldPromptWebVersion } = require('../../dist/main/web-version.js')
+const { isWorkspacePage, shouldPromptWebVersion } = require('../../dist/main/updates/web-version.js')
 
 test('公司首页、启动页和离线页都不算工作台页面', () => {
   for (const url of ['desktop://home/', 'desktop://home/#/index', 'desktop://offline/', 'desktop://splash/', 'about:blank', '']) {

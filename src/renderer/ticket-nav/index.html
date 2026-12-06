@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <meta name="color-scheme" content="light">
+  <title>新建客服工单</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+    body {
+      display: flex; align-items: center; gap: 8px;
+      padding: 0 12px; background: #f5f7fb; border-bottom: 1px solid #dfe6ef;
+      color: #1f2d3d; font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+      -webkit-app-region: drag; user-select: none;
+    }
+    body.mac { padding-left: 82px; }
+    body.win { padding-right: 150px; }
+    .mark {
+      width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; flex: none;
+      background: linear-gradient(145deg, #2b4a6f, #10243a); color: #dff1ff; font-size: 10px; font-weight: 700;
+    }
+    .title { font-size: 12px; letter-spacing: .2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .continuous {
+      margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex: none;
+      font-size: 11px; color: #4a5b6b; -webkit-app-region: no-drag; cursor: pointer; user-select: none;
+    }
+    .continuous input { width: 13px; height: 13px; margin: 0; accent-color: #1677ff; cursor: pointer; }
+    .pin {
+      margin-left: 8px; width: 26px; height: 24px; flex: none; display: grid; place-items: center;
+      border: 1px solid transparent; border-radius: 6px; background: transparent; color: #5b6b7a;
+      cursor: pointer; -webkit-app-region: no-drag; padding: 0;
+    }
+    .pin:hover { background: #00000010; border-color: #00000014; }
+    .pin.pinned { color: #1677ff; background: #1677ff12; border-color: #1677ff2e; }
+    .pin svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+</head>
+<body>
+  <span class="mark">N</span>
+  <span class="title">新建客服工单</span>
+  <label class="continuous" title="勾选后提交成功仍留在窗口继续新建；不勾选则提交后缩成悬浮球"><input type="checkbox" id="continuous">持续新建</label>
+  <button class="pin" id="pin" type="button" title="置顶窗口">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M9 4h6l-1 5 3 3v2H7v-2l3-3-1-5Z"/>
+      <path d="M12 14v7"/>
+    </svg>
+  </button>
+  <script>
+    const button = document.getElementById('pin')
+    const render = pinned => {
+      button.classList.toggle('pinned', Boolean(pinned))
+      button.title = pinned ? '取消置顶' : '置顶窗口'
+      button.dataset.pinned = pinned ? '1' : '0'
+    }
+    button.addEventListener('click', async () => render(await window.ticketNav.togglePin()))
+    window.ticketNav.onPinState(render)
+    render(new URLSearchParams(location.search).get('pinned') === '1')
+    const continuous = document.getElementById('continuous')
+    continuous.checked = new URLSearchParams(location.search).get('continuous') !== '0'
+    continuous.addEventListener('change', async () => {
+      const saved = await window.ticketNav.setContinuous(continuous.checked)
+      continuous.checked = Boolean(saved)
+    })
+  </script>
+</body>
+</html>

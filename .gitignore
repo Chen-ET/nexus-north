@@ -11,3 +11,5 @@ Thumbs.db
 .desktop-smoke/
 .tools/
 artifacts/
+.build-tmp/
+*.tgz

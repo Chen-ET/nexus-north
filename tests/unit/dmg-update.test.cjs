@@ -4,7 +4,7 @@ const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
-const { selectDmg, downloadDmg } = require('../../dist/main/dmg-update.js')
+const { selectDmg, downloadDmg } = require('../../dist/main/updates/dmg-update.js')
 const bytes = Buffer.from('local DMG download fixture')
 const hash = crypto.createHash('sha512').update(bytes).digest('base64')
 function info() { return { version: '0.2.0', files: [

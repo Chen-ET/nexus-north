@@ -2,7 +2,7 @@ import { nativeTheme, type BrowserWindow } from 'electron'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
-import { readPreferences } from './preferences'
+import { readPreferences } from '../core/preferences'
 
 export async function runExperienceSmoke(win: BrowserWindow, hooks: {
   contents: Electron.WebContents

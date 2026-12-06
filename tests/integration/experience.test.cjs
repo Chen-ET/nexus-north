@@ -3,9 +3,9 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { restoreBounds, readPreferences, writePreferences, closeAction } = require('../../dist/main/preferences.js')
-const { RotatingLogger, redact } = require('../../dist/main/logger.js')
-const { connectionProblem, statusPage } = require('../../dist/main/connection.js')
+const { restoreBounds, readPreferences, writePreferences, closeAction } = require('../../dist/main/core/preferences.js')
+const { RotatingLogger, redact } = require('../../dist/main/core/logger.js')
+const { connectionProblem, statusPage } = require('../../dist/main/core/connection.js')
 const primary = { x: 0, y: 0, width: 1920, height: 1040 }
 function temporary(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-north-test-'))

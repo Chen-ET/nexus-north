@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src desktop:; script-src desktop:; img-src desktop: data:; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="dark">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>登录</title>
+  <link rel="stylesheet" href="desktop://shared/glass-theme.css">
+  <link rel="stylesheet" href="desktop://login/login.css">
+  <script src="desktop://login/login.js" defer></script>
+</head>
+<body>
+  <header class="dragbar"><span class="brand-mark">N</span><span class="brand-name">Nexus North</span><button class="close" id="close" aria-label="取消">×</button></header>
+  <main>
+    <h1>登录工作台</h1>
+    <p class="subtitle" id="subtitle">使用公司账号登录，登录状态会保存在本机。</p>
+    <div class="auto-state" id="auto-state" hidden>
+      <span class="spinner" aria-hidden="true"></span>
+      <p>正在自动登录…</p>
+      <small id="auto-account"></small>
+    </div>
+    <form id="form" autocomplete="on">
+      <label>
+        <span>账号</span>
+        <input id="username" name="username" type="text" autocomplete="username" spellcheck="false" placeholder="请输入账号" required>
+      </label>
+      <label>
+        <span>密码</span>
+        <input id="password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required>
+      </label>
+      <p class="error" id="error" role="alert" hidden></p>
+      <button class="primary" id="submit" type="submit">登录</button>
+    </form>
+    <button class="ding" id="ding" type="button">钉钉扫码登录</button>
+    <div class="ding-accounts" id="ding-accounts" hidden>
+      <p>该钉钉绑定了多个系统账号，请选择：</p>
+      <div id="ding-list"></div>
+    </div>
+    <p class="hint" id="hint">登录信息仅用于本公司系统。</p>
+  </main>
+  <footer><span id="host">—</span><span id="version">—</span></footer>
+</body>
+</html>

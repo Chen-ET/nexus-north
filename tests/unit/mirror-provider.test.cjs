@@ -1,7 +1,7 @@
 const {test}=require('node:test')
 const assert=require('node:assert/strict')
 const yaml=require('js-yaml')
-const {MirrorProvider}=require('../../dist/main/mirror-provider')
+const {MirrorProvider}=require('../../dist/main/updates/mirror-provider')
 const repository='Chen-ET/nexus-north-releases'
 const sha=Buffer.alloc(64,7).toString('base64')
 const file=version=>({url:`https://ghfast.top/https://github.com/${repository}/releases/download/v${version}/nexus-north-${version}-x64-setup.exe`,sha512:sha,size:100})

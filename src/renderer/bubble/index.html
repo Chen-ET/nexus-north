@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <meta name="color-scheme" content="light dark">
+  <title>新建客服工单</title>
+  <style>
+    html, body { width: 100%; height: 100%; margin: 0; background: transparent; overflow: hidden; }
+    body { display: grid; place-items: center; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+    .ball {
+      width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center;
+      border: 0; padding: 0; cursor: pointer; color: #eaf9ff;
+      background: radial-gradient(circle at 30% 25%, #7fd6ff, #2b6ea8 62%, #17415f);
+      box-shadow: 0 8px 20px #0b233244, inset 0 1px 2px #ffffff66;
+      transition: transform .15s ease, box-shadow .15s ease;
+    }
+    .ball { cursor: grab; touch-action: none; }
+    .ball:hover { transform: scale(1.06); box-shadow: 0 10px 24px #0b233455, inset 0 1px 2px #ffffff80; }
+    .ball:active { cursor: grabbing; transform: scale(.97); }
+    .ball svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .dot { position: absolute; right: 6px; top: 6px; width: 9px; height: 9px; border-radius: 50%; background: #ffb44d; box-shadow: 0 0 0 2px #ffffffaa; }
+    .wrap { position: relative; width: 52px; height: 52px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <button class="ball" id="restore" type="button" title="展开新建客服工单">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="3"/>
+        <path d="M7 9h6M7 13h4M16 12v6M13 15h6"/>
+      </svg>
+    </button>
+    <span class="dot"></span>
+  </div>
+  <script>
+    const ball = document.getElementById('restore')
+    let drag = null
+
+    ball.addEventListener('pointerdown', async event => {
+      if (event.button !== 0) return
+      const position = await window.composeBubble.position()
+      if (!position) return
+      ball.setPointerCapture(event.pointerId)
+      drag = {
+        offsetX: event.screenX - position.x,
+        offsetY: event.screenY - position.y,
+        startX: event.screenX,
+        startY: event.screenY,
+        moved: false
+      }
+    })
+
+    ball.addEventListener('pointermove', event => {
+      if (!drag) return
+      if (!drag.moved && Math.abs(event.screenX - drag.startX) + Math.abs(event.screenY - drag.startY) > 4) drag.moved = true
+      if (drag.moved) window.composeBubble.moveTo(event.screenX - drag.offsetX, event.screenY - drag.offsetY)
+    })
+
+    ball.addEventListener('pointerup', async () => {
+      if (!drag) return
+      const moved = drag.moved
+      drag = null
+      if (moved) await window.composeBubble.settle()
+      else window.composeBubble.restore()
+    })
+
+    ball.addEventListener('pointercancel', () => { drag = null })
+  </script>
+</body>
+</html>

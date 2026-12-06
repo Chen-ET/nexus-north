@@ -10,6 +10,18 @@ export interface Preferences {
   desktopNotificationsEnabled?: boolean
   updateSourceMode?: UpdateSourceMode
   updateSourceId?: string
+  /** 客服工单连续录入悬浮窗的位置与尺寸。 */
+  ticketComposeWindow?: WindowState
+  /** 工单悬浮窗是否置顶，缺省为 true。 */
+  ticketComposePinned?: boolean
+  /** 工单创建成功后是否留在窗口继续新建，缺省 true。 */
+  ticketComposeContinuous?: boolean
+  /** 工单悬浮球位置（贴边后保存）。 */
+  ticketBubblePosition?: { x: number; y: number }
+  /** 桌面端设备唯一标识，用于登录审计。 */
+  deviceId?: string
+  /** 上次登录账号，登录窗口预填用；不保存密码。 */
+  loginUsername?: string
   /** 用户选择“忽略此版本”的客户端版本；出现更新版本时仍会提醒。 */
   ignoredUpdateVersion?: string
 }
@@ -25,6 +37,18 @@ export function readPreferences(file: string): Preferences {
     const b = raw.window?.bounds
     if (b && ['x', 'y', 'width', 'height'].every(k => Number.isFinite(b[k])) && b.width > 0 && b.height > 0) {
       preferences.window = { bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, maximized: raw.window.maximized === true }
+    }
+    if (typeof raw.ticketComposeContinuous === 'boolean') preferences.ticketComposeContinuous = raw.ticketComposeContinuous
+    const bubble = raw.ticketBubblePosition
+    if (bubble && Number.isFinite(bubble.x) && Number.isFinite(bubble.y)) {
+      preferences.ticketBubblePosition = { x: Number(bubble.x), y: Number(bubble.y) }
+    }
+    if (typeof raw.ticketComposePinned === 'boolean') preferences.ticketComposePinned = raw.ticketComposePinned
+    if (typeof raw.deviceId === 'string' && /^[0-9a-fA-F-]{8,64}$/.test(raw.deviceId)) preferences.deviceId = raw.deviceId
+    if (typeof raw.loginUsername === 'string' && /^[a-zA-Z0-9]{1,30}$/.test(raw.loginUsername)) preferences.loginUsername = raw.loginUsername
+    const ticketBounds = raw.ticketComposeWindow?.bounds
+    if (ticketBounds && ['x', 'y', 'width', 'height'].every(k => Number.isFinite(ticketBounds[k])) && ticketBounds.width > 0 && ticketBounds.height > 0) {
+      preferences.ticketComposeWindow = { bounds: { x: ticketBounds.x, y: ticketBounds.y, width: ticketBounds.width, height: ticketBounds.height }, maximized: false }
     }
     return preferences
   } catch { return {} }

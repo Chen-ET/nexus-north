@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { enforceMacInstallLocation } = require('../../dist/main/mac-install-location.js')
+const { enforceMacInstallLocation } = require('../../dist/main/platform/mac-install-location.js')
 function fixture(overrides = {}) {
   const calls = { ask: 0, move: 0, errors: [] }
   const hooks = { platform: 'darwin', packaged: true, inApplications: () => false,

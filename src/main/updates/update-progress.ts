@@ -57,7 +57,7 @@ export class UpdateProgressWindow {
       fullscreenable: false, show: false, backgroundColor: '#0a1828', title: 'Nexus North 更新',
       webPreferences: {
         nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
-        partition: 'persist:nexus-north', preload: path.join(__dirname, '..', 'preload', 'update-progress.cjs')
+        partition: 'persist:nexus-north', preload: path.join(__dirname, '..', '..', 'preload', 'windows', 'update-progress.cjs')
       }
     })
     this.window.setMenu(null)

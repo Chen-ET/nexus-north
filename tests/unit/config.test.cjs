@@ -1,7 +1,21 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { parseConfig, isTrustedUrl, isInternalNavigation, isExternalUrl } = require('../../dist/main/config.js')
+const { parseConfig, isTrustedUrl, isInternalNavigation, isExternalUrl } = require('../../dist/main/core/config.js')
 const base = { siteUrl: 'https://work.example.com', allowedOrigins: [] }
+
+test('钉钉扫码登录默认使用生产配置，可被覆盖并校验', () => {
+  const defaults = parseConfig(base)
+  assert.equal(defaults.dingTalk.clientId, 'dingt9jxauvqgbtn2ezq')
+  assert.equal(defaults.dingTalk.corpId, 'ding2e65d81b2ee32357')
+  assert.equal(defaults.dingTalk.scope, 'openid corpid')
+  assert.ok(defaults.dingTalk.redirectUri.startsWith('https://'))
+  const override = parseConfig({ ...base, dingTalk: { clientId: 'dingabcdefg', scope: 'openid' } })
+  assert.equal(override.dingTalk.clientId, 'dingabcdefg')
+  assert.equal(override.dingTalk.scope, 'openid')
+  assert.equal(override.dingTalk.corpId, defaults.dingTalk.corpId)
+  assert.throws(() => parseConfig({ ...base, dingTalk: { clientId: '../bad' } }))
+  assert.throws(() => parseConfig({ ...base, dingTalk: { redirectUri: 'http://insecure.test/cb' } }))
+})
 
 test('钉钉授权和工作台回调可在 App 内导航，授权域名不获得业务权限', () => {
   const config = parseConfig({ ...base, authOrigins: ['https://login.dingtalk.com'] })

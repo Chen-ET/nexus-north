@@ -1,31 +1,45 @@
 import { app, BrowserWindow, WebContentsView, screen, Menu, Tray, nativeImage, dialog, shell, session, net, Notification, protocol, ipcMain, clipboard } from 'electron'
 import { autoUpdater } from 'electron-updater'
-import { confirmUpdateInstall } from './update-install'
-import { buildUpdateSources, fastestSource, parseUpdateVersion, type UpdateSourceDefinition, type UpdateSourceProbe } from './update-sources'
-import { MirrorProvider } from './mirror-provider'
-import { UpdateProgressWindow } from './update-progress'
-import { showAppDialog } from './app-dialog'
-import { readPreferences, writePreferences, restoreBounds, closeAction, type Preferences } from './preferences'
-import { RotatingLogger } from './logger'
-import { connectionProblem, statusPage } from './connection'
-import { BRAND } from './branding'
-import { enforceMacInstallLocation } from './mac-install-location'
-import { canDownloadUpdate, downloadPage, downloadAfterConfirmation } from './update-policy'
-import { selectDmg, downloadDmg, verifyDmg, type DmgAsset } from './dmg-update'
-import { NotificationGate } from './desktop-notifications'
-import { isWorkspacePage, shouldPromptWebVersion } from './web-version'
-import { decideUpdateNotice } from './update-notice-policy'
-import { buildPageContextMenu, type ContextAction } from './context-menu'
-import { parseReleaseNotes, type ReleaseNotes } from './release-notes'
+import { confirmUpdateInstall } from './updates/update-install'
+import { buildUpdateSources, fastestSource, parseUpdateVersion, type UpdateSourceDefinition, type UpdateSourceProbe } from './updates/update-sources'
+import { MirrorProvider } from './updates/mirror-provider'
+import { UpdateProgressWindow } from './updates/update-progress'
+import { showAppDialog } from './core/app-dialog'
+import { readPreferences, writePreferences, restoreBounds, closeAction, type Preferences } from './core/preferences'
+import { RotatingLogger } from './core/logger'
+import { connectionProblem, statusPage } from './core/connection'
+import { BRAND } from './core/branding'
+import { enforceMacInstallLocation } from './platform/mac-install-location'
+import { canDownloadUpdate, downloadPage, downloadAfterConfirmation } from './updates/update-policy'
+import { selectDmg, downloadDmg, verifyDmg, type DmgAsset } from './updates/dmg-update'
+import { NotificationGate } from './features/desktop-notifications'
+import { isWorkspacePage, shouldPromptWebVersion } from './updates/web-version'
+import { decideUpdateNotice } from './updates/update-notice-policy'
+import { buildPageContextMenu, type ContextAction } from './features/context-menu'
+import { parseReleaseNotes, type ReleaseNotes } from './updates/release-notes'
+import { isPreviewableMediaUrl } from './features/media-preview'
+import { buildDingAuthorizeUrl, extractDingAuthCode } from './auth/dingtalk-auth'
+import { formatExpiryTime } from './core/profile-format'
+import { buildTicketComposeUrl, parseTicketComposeEvent } from './features/ticket-compose'
+import {
+  buildSeedScript, CLEAR_WEB_SESSION_SCRIPT, dingLoginRequest, dingSelectAccountRequest, loginRequest,
+  logoutRequest, profileRequest, refreshRequest, SessionStore, shouldRefresh, type DesktopProfile, type DesktopSession
+} from './auth/desktop-auth'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
-import { readFileSync } from 'node:fs'
-import { loadConfig, isTrustedUrl, isInternalNavigation, isExternalUrl, type DesktopConfig } from './config'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+import { hostname } from 'node:os'
+import { randomUUID } from 'node:crypto'
+import { loadConfig, isTrustedUrl, isInternalNavigation, isExternalUrl, type DesktopConfig } from './core/config'
 
 // Keep the existing profile directory while changing only the display name.
 const profileDirectory = app.getPath('userData')
 app.setName(BRAND.name)
 app.setPath('userData', profileDirectory)
+function bootLog(message: string): void {
+  try { appendFileSync(path.join(app.getPath('temp'), 'nn-boot.log'), `${new Date().toISOString()} ${message}\n`) } catch { /* 忽略诊断日志失败 */ }
+}
+bootLog(`boot packaged=${app.isPackaged} version=${app.getVersion()} argv=${process.argv.slice(1).join(' ')}`)
 const smoke = !app.isPackaged && process.argv.includes('--smoke-test')
 if (smoke) app.setPath('userData', path.join(app.getPath('temp'), `nexus-north-smoke-${process.pid}`))
 protocol.registerSchemesAsPrivileged([{ scheme: 'desktop', privileges: { standard: true, secure: true } }])
@@ -73,6 +87,23 @@ let lastUpdateNoticeVersion = ''
 let pendingUpdatePrompt = ''
 let updateCenterWindow: BrowserWindow | undefined
 let settingsMenuWindow: BrowserWindow | undefined
+let mediaPreviewWindow: BrowserWindow | undefined
+let ticketComposeWindow: BrowserWindow | undefined
+let ticketComposeSaveTimer: NodeJS.Timeout | undefined
+let ticketComposeView: WebContentsView | undefined
+let ticketComposeNav: WebContentsView | undefined
+let ticketBubbleWindow: BrowserWindow | undefined
+let loginWindow: BrowserWindow | undefined
+let loginError = ''
+let sessionStore: SessionStore | undefined
+let seedingSession = false
+let loginWindowForced = false
+let loginWindowAuto = false
+let profileCache: DesktopProfile | undefined
+let pendingLoginResolve: ((ok: boolean) => void) | undefined
+let loginGateActive = false
+// 钉钉授权期间即使窗口意外关闭也不退出应用，兜底重开登录窗口。
+let dingAuthActive = false
 let homePresented = false
 let selectedUpdateSource: UpdateSourceDefinition | undefined
 let updateProgress: UpdateProgressWindow | undefined
@@ -108,6 +139,34 @@ function resetNotificationContext(scope: string | null): void {
   }
   notificationGate.setContext(scope)
 }
+function setDesktopNotificationsEnabled(enabled: boolean): void {
+  preferences.desktopNotificationsEnabled = enabled
+  savePreferences()
+  if (!enabled) {
+    for (const note of businessNotifications) note.close()
+    businessNotifications.clear()
+  }
+}
+/** 工单创建成功提示：与“桌面业务通知”开关共用同一判断。 */
+function notifyTicketCreated(ticketNo?: string): boolean {
+  if (preferences.desktopNotificationsEnabled === false) return false
+  if (!Notification.isSupported()) return false
+  const continuous = ticketContinuous()
+  const note = new Notification({
+    title: BRAND.name,
+    subtitle: process.platform === 'darwin' ? BRAND.tagline : undefined,
+    body: continuous
+      ? `工单已创建${ticketNo ? `：${ticketNo}` : ''}，可以继续录入下一条。`
+      : `工单已创建${ticketNo ? `：${ticketNo}` : ''}，窗口已收入悬浮球。`,
+    icon: windowIcon(),
+    ...(process.platform === 'darwin' ? { sound: 'default' } : {})
+  })
+  businessNotifications.add(note)
+  note.on('close', () => businessNotifications.delete(note))
+  note.on('failed', (_event, error) => { businessNotifications.delete(note); log(`桌面通知失败: ${error}`) })
+  note.show()
+  return true
+}
 function setupNotificationBridge(): void {
   const allowed = (event: Electron.IpcMainInvokeEvent) => {
     if (!mainWindow || event.sender !== page() || event.senderFrame !== page().mainFrame) return false
@@ -132,7 +191,7 @@ function setupNotificationBridge(): void {
       title: BRAND.name,
       subtitle: process.platform === 'darwin' ? message.title : undefined,
       body: `${message.title}\n${message.body}`,
-      icon: path.join(app.getAppPath(), BRAND.icon),
+      icon: windowIcon(),
       ...(process.platform === 'darwin' ? { sound: 'default' } : {})
     })
     businessNotifications.add(note)
@@ -201,10 +260,11 @@ function showWorkspaceNavigation(workspace = true): void {
       if (url === 'desktop://action/home') loadHome()
       else if (url === 'desktop://action/web-update') void checkWebVersion(true)
       else if (url === 'desktop://action/client-update') void openUpdateCenter()
+      else if (url === 'desktop://action/profile') void showProfileDialog()
       else if (url === 'desktop://action/settings') showSettingsMenu()
     })
     void workspaceNavView.webContents.loadURL(`desktop://workspace-nav/${workspace ? 'workspace' : ''}`)
-      .then(() => refreshClientUpdateBadge())
+      .then(() => { refreshClientUpdateBadge(); void updateWorkspaceProfile() })
       .catch(error => log(`工作台导航加载失败: ${error.message}`))
   } else if (workspaceNavMode !== workspace) {
     workspaceNavMode = workspace
@@ -436,15 +496,363 @@ function loadHome(): void {
     }
   }).catch(error => { log(`首页加载失败: ${error.message}`); if (!app.isPackaged && process.argv.includes('--smoke-startup')) app.exit(1) })
 }
-function loadSite(): void {
+function desktopApiConfig(): { baseUrl: string; tenantId: string } {
+  return { baseUrl: config.siteUrl, tenantId: config.tenantId }
+}
+function sessions(): SessionStore {
+  if (!sessionStore) sessionStore = new SessionStore()
+  return sessionStore
+}
+function deviceInfo(): { deviceId: string; deviceName: string; platform: string; clientVersion: string } {
+  if (!preferences.deviceId) { preferences.deviceId = randomUUID(); savePreferences() }
+  return { deviceId: preferences.deviceId, deviceName: hostname().slice(0, 64), platform: process.platform, clientVersion: app.getVersion() }
+}
+async function ensureSession(): Promise<DesktopSession | null> {
+  const session = await sessions().read()
+  if (!session) return null
+  if (!shouldRefresh(session.expiresTime)) return session
+  try {
+    const refreshed = await refreshRequest(desktopApiConfig(), session.refreshToken)
+    await sessions().write(refreshed)
+    return refreshed
+  } catch (error) {
+    log(`登录状态已过期: ${String(error)}`)
+    sessions().clear()
+    return null
+  }
+}
+function openLoginWindow(error = '', forced = false, auto = false): void {
+  loginError = error
+  if (loginWindow && !loginWindow.isDestroyed()) {
+    // 已打开的强制登录窗口不能被后续的普通打开请求降级为可关闭。
+    if (forced) loginWindowForced = true
+    loginWindow.show()
+    loginWindow.focus()
+    return
+  }
+  loginWindowForced = forced
+  loginWindowAuto = auto
+  const win = new BrowserWindow({
+    width: 430, height: 570, frame: false, resizable: false, maximizable: false, fullscreenable: false, show: false, closable: !forced,
+    backgroundColor: '#0b1a2c', title: `${BRAND.name} · 登录`,
+    webPreferences: {
+      nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+      // desktop:// 只注册在应用会话上，登录窗口必须使用同一个分。
+      partition: 'persist:nexus-north',
+      preload: path.join(__dirname, '..', 'preload', 'windows', 'login.cjs')
+    }
+  })
+  loginWindow = win
+  log(`登录窗口创建 forced=${forced}`)
+  win.on('show', () => log('登录窗口已显示'))
+  win.on('closed', () => log('登录窗口已关闭'))
+  win.setMenu(null)
+  win.on('closed', () => { if (loginWindow === win) loginWindow = undefined })
+  win.once('ready-to-show', () => win.show())
+  const query = new URLSearchParams({ ...(forced ? { forced: '1' } : {}), ...(auto ? { auto: '1' } : {}) }).toString()
+  void win.loadURL(`desktop://login/${query ? `?${query}` : ''}`).catch(error => log(`登录窗口加载失败: ${String(error)}`))
+}
+function closeLoginWindow(): void {
+  const win = loginWindow
+  loginWindow = undefined
+  // 强制登录窗口设置了 closable=false，Windows 上 close() 可能被忽略，直接销毁确保关闭。
+  if (win && !win.isDestroyed()) win.destroy()
+}
+/**
+ * 启动登录闸门：认证通过前不创建主窗口。
+ * 有本机会话时先显示“自动登录中”，至少 2 秒；失败则切成手动登录。
+ */
+function runLoginGate(): Promise<boolean> {
+  return new Promise(resolve => {
+    loginGateActive = true
+    pendingLoginResolve = resolve
+    const auto = sessions().hasStored()
+    openLoginWindow('', true, auto)
+    if (auto) void autoLoginThroughGate()
+  })
+}
+async function autoLoginThroughGate(): Promise<void> {
+  const started = Date.now()
+  const session = await ensureSession()
+  const remain = Math.max(0, 2000 - (Date.now() - started))
+  if (remain) await new Promise(resolve => setTimeout(resolve, remain))
+  if (session) {
+    log(`自动登录成功 userId=${session.userId}`)
+    pendingLoginResolve?.(true)
+    pendingLoginResolve = undefined
+    closeLoginWindow()
+    return
+  }
+  loginError = '登录状态已失效，请重新输入账号密码'
+  loginWindowAuto = false
+  log('自动登录失败，切换为手动登录')
+  if (loginWindow && !loginWindow.isDestroyed()) loginWindow.webContents.send('desktop-login:manual', { error: loginError })
+}
+/** 钉钉扫码授权页；回调地址用已注册的站点地址，客户端在跳转前截获 code。 */
+function openDingAuthWindow(): Promise<string | null> {
+  return new Promise(resolve => {
+    dingAuthActive = true
+    const callback = new URL(config.dingTalk.redirectUri)
+    const win = new BrowserWindow({
+      width: 520, height: 700, parent: loginWindow && !loginWindow.isDestroyed() ? loginWindow : undefined,
+      modal: false, show: false, title: `钉钉登录 · ${BRAND.name}`, backgroundColor: '#ffffff', autoHideMenuBar: true,
+      webPreferences: {
+        nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+        partition: 'persist:nexus-north'
+      }
+    })
+    let settled = false
+    const finish = (code: string | null): void => {
+      if (settled) return
+      settled = true
+      dingAuthActive = false
+      log(`钉钉授权回调 code=${code ? code.length : 0}`)
+      resolve(code)
+      // 避免在导航事件中同步关闭窗口，下一轮再销毁。
+      setTimeout(() => { if (!win.isDestroyed()) win.destroy() }, 0)
+    }
+    const intercept = (event: Electron.Event, url: string): void => {
+      try {
+        const target = new URL(url)
+        if (target.origin !== callback.origin || target.pathname !== callback.pathname) return
+        event.preventDefault()
+        const authCode = extractDingAuthCode(url, config.dingTalk.redirectUri)
+        log(`钉钉回调拦截 ${target.origin}${target.pathname} code=${authCode ? 'ok' : 'none'}`)
+        finish(authCode)
+      } catch { /* 忽略无法解析的跳转 */ }
+    }
+    win.webContents.on('will-redirect', intercept)
+    win.webContents.on('will-navigate', intercept)
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    win.on('closed', () => finish(null))
+    win.once('ready-to-show', () => win.show())
+    void win.loadURL(buildDingAuthorizeUrl(config.dingTalk)).catch(error => {
+      if (settled) return
+      const message = String((error as Error)?.message || error)
+      // 授权成功跳回回调地址时，导航会被拦截并中止，ERR_ABORTED 属于正常流程，不能当成取消。
+      if (message.includes('ERR_ABORTED')) return
+      log(`钉钉登录页打开失败: ${message}`)
+      finish(null)
+    })
+  })
+}
+/** 登录成功后的统一收尾：保存会话并按是否启动登录继续。 */
+async function finishLogin(session: DesktopSession, forced: boolean): Promise<void> {
+  await sessions().write(session)
+  profileCache = undefined
+  void refreshDesktopProfile(true)
+  if (session.username) { preferences.loginUsername = session.username.slice(0, 30); savePreferences() }
+  loginError = ''
+  log(`桌面端登录成功 userId=${session.userId}`)
+  if (forced) {
+    if (pendingLoginResolve) {
+      pendingLoginResolve(true)
+      pendingLoginResolve = undefined
+      return
+    }
+    // 退出登录后重新登录：与冷启动保持一致，回到本地“工作导航”首页，不直接进 Web 工作台。
+    closeLoginWindow()
+    mainWindow?.show()
+    loadHome()
+    void updateWorkspaceProfile()
+    return
+  }
+  closeLoginWindow()
+  await enterWorkspace(session)
+}
+function setupLoginIpc(): void {
+  const fromLogin = (event: Electron.IpcMainInvokeEvent) => Boolean(loginWindow && !loginWindow.isDestroyed() && event.sender === loginWindow.webContents)
+  ipcMain.handle('desktop-login:context', event => {
+    if (!fromLogin(event)) return null
+    return {
+      host: new URL(config.siteUrl).host, version: app.getVersion(),
+      username: preferences.loginUsername || '', error: loginError,
+      forced: loginWindowForced, auto: loginWindowAuto
+    }
+  })
+  ipcMain.handle('desktop-login:submit', async (event, input: unknown) => {
+    if (!fromLogin(event) || !input || typeof input !== 'object') return { ok: false, error: '请求无效' }
+    const { username, password } = input as { username?: unknown; password?: unknown }
+    if (typeof username !== 'string' || typeof password !== 'string') return { ok: false, error: '账号或密码不能为空' }
+    try {
+      const forced = loginWindowForced
+      const session = await loginRequest(desktopApiConfig(), { username: username.trim(), password }, deviceInfo())
+      await finishLogin(session, forced)
+      return { ok: true }
+    } catch (error) {
+      const message = String((error as Error)?.message || error).slice(0, 160)
+      loginError = message
+      log(`桌面端登录失败: ${message}`)
+      return { ok: false, error: message }
+    }
+  })
+  ipcMain.handle('desktop-login:ding', async event => {
+    if (!fromLogin(event)) return { ok: false, error: '请求无效' }
+    const forced = loginWindowForced
+    try {
+      const code = await openDingAuthWindow()
+      if (!code) return { ok: false, error: '已取消钉钉登录' }
+      log(`钉钉登录请求开始 code=${code.length}`)
+      const result = await Promise.race([
+        dingLoginRequest(desktopApiConfig(), code),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('连接服务器超时，请检查网络后重试')), 20000))
+      ])
+      log(`钉钉登录请求完成 session=${Boolean(result.session)} accounts=${result.accounts?.length ?? 0}`)
+      if (result.session) {
+        await finishLogin(result.session, forced)
+        return { ok: true }
+      }
+      if (result.ticket && result.accounts && result.accounts.length > 1) {
+        return { ok: false, needAccount: true, ticket: result.ticket, accounts: result.accounts }
+      }
+      return { ok: false, error: result.accounts?.length === 1 ? '钉钉账号未绑定系统用户' : '钉钉未返回可用账号' }
+    } catch (error) {
+      const message = String((error as Error)?.message || error).slice(0, 160)
+      loginError = message
+      log(`钉钉登录失败: ${message}`)
+      return { ok: false, error: message }
+    }
+  })
+  ipcMain.handle('desktop-login:ding-select', async (event, input: unknown) => {
+    if (!fromLogin(event) || !input || typeof input !== 'object') return { ok: false, error: '请求无效' }
+    const { ticket, userId } = input as { ticket?: unknown; userId?: unknown }
+    if (typeof ticket !== 'string' || !ticket || typeof userId !== 'number' || !Number.isFinite(userId)) {
+      return { ok: false, error: '账号选择无效' }
+    }
+    const forced = loginWindowForced
+    try {
+      const session = await dingSelectAccountRequest(desktopApiConfig(), ticket, userId)
+      await finishLogin(session, forced)
+      return { ok: true }
+    } catch (error) {
+      const message = String((error as Error)?.message || error).slice(0, 160)
+      log(`钉钉账号选择失败: ${message}`)
+      return { ok: false, error: message }
+    }
+  })
+  ipcMain.on('desktop-login:cancel', event => {
+    if (!loginWindow || loginWindow.isDestroyed() || event.sender !== loginWindow.webContents) return
+    // 启动登录没有主窗口也没有托盘，取消即退出应用，避免卡在无法操作的界面。
+    if (loginWindowForced) { app.quit(); return }
+    closeLoginWindow()
+  })
+}
+async function enterWorkspace(session: DesktopSession): Promise<void> {
   if (!mainWindow) return
+  void refreshDesktopProfile(true)
+  void updateWorkspaceProfile()
   stopBusinessHealth()
   failedUrl = ''
   // 业务 Web 固定浅色，避免 Windows 深色主题把表格/弹窗切成暗色。
   forceLightColorScheme(page())
   // 进入工作台会重新加载最新页面，重置基线，避免把刚加载的版本当成“待刷新”再提示一次。
   lastVersion = ''
+  try {
+    // 先在同源登录页写入令牌，再进入工作台：Web 路由守卫会直接认作已登录，不再要求重复输入密码。
+    seedingSession = true
+    await page().loadURL(new URL('/login', config.siteUrl).href)
+    await page().executeJavaScript(buildSeedScript(session, config.tenantId))
+  } catch (error) {
+    log(`写入登录状态失败: ${String(error)}`)
+  } finally {
+    seedingSession = false
+  }
   void page().loadURL(config.siteUrl).catch(error => log(`站点加载失败: ${error.message}`))
+  showMain()
+}
+/** 标题栏账号入口：显示头像与姓名，未登录时显示“未登录”。 */
+function resolveAvatar(value: string | undefined): string {
+  if (!value) return 'desktop://assets/app.png'
+  try { return /^https?:/i.test(value) ? value : new URL(value, config.siteUrl).href } catch { return 'desktop://assets/app.png' }
+}
+async function workspaceProfileState(): Promise<{ name: string; avatar: string }> {
+  const session = await sessions().read()
+  const name = profileCache?.nickname || session?.nickname || session?.username || '未登录'
+  const avatar = resolveAvatar(profileCache?.avatar || session?.avatar)
+  return { name, avatar }
+}
+/** 拉取服务端真实用户资料，账号弹窗和标题栏都以它为准。 */
+async function refreshDesktopProfile(force = false): Promise<DesktopProfile | undefined> {
+  const session = await sessions().read()
+  if (!session) { profileCache = undefined; return undefined }
+  if (profileCache && !force) return profileCache
+  try {
+    profileCache = await profileRequest(desktopApiConfig(), session.accessToken)
+    void updateWorkspaceProfile()
+    return profileCache
+  } catch (error) {
+    log(`读取账号资料失败: ${String(error)}`)
+    return profileCache
+  }
+}
+async function updateWorkspaceProfile(): Promise<void> {
+  if (!workspaceNavView) return
+  const { name, avatar } = await workspaceProfileState()
+  void workspaceNavView.webContents.executeJavaScript(`(() => {
+    const image = document.getElementById('profile-avatar'); const label = document.getElementById('profile-name')
+    if (image) image.src = ${JSON.stringify(avatar)}
+    if (label) label.textContent = ${JSON.stringify(name)}
+    return true
+  })()`).catch(() => undefined)
+}
+async function showProfileDialog(): Promise<void> {
+  const session = await sessions().read()
+  if (!session) {
+    // 未登录时点击账号入口直接打开登录窗口，而不是只弹一段说明。
+    openLoginWindow()
+    return
+  }
+  // 以服务端真实资料为准；读取失败时退回本机会话里的字段。
+  const profile = await refreshDesktopProfile(true)
+  const detail = [
+    `账号：${profile?.username || session.username || '—'}`,
+    profile?.mobile ? `手机号：${profile.mobile}` : '',
+    profile?.deptName ? `部门：${profile.deptName}` : '',
+    `令牌到期：${formatExpiryTime(session.expiresTime)}`
+  ].filter(Boolean).join('\n')
+  const result = await showAppDialog({
+    type: 'info', title: '账号信息',
+    message: profile?.nickname || session.nickname || session.username || '已登录用户',
+    detail: `${detail}\n\n退出登录会清除本机保存的登录状态，需要重新输入账号密码。`,
+    buttons: ['退出登录', '关闭'], defaultId: 1, cancelId: 1
+  }, focused())
+  void updateWorkspaceProfile()
+  if (result.response === 0) await logoutDesktop()
+}
+async function logoutDesktop(): Promise<void> {
+  const current = await sessions().read()
+  sessions().clear()
+  profileCache = undefined
+  void updateWorkspaceProfile()
+  if (current) {
+    try { await logoutRequest(desktopApiConfig(), current.accessToken) } catch (error) { log(`退出登录接口失败: ${String(error)}`) }
+  }
+  try { if (pageView) await page().executeJavaScript(CLEAR_WEB_SESSION_SCRIPT) } catch { /* 页面未加载时忽略 */ }
+  // 彻底清掉站点存储：只清 Cookie 时 localStorage 里的令牌会让 Web 直接回到工作台。
+  try {
+    await session.fromPartition('persist:nexus-north').clearStorageData({
+      origin: new URL(config.siteUrl).origin,
+      storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage', 'serviceworkers', 'filesystem', 'shadercache']
+    })
+  } catch (error) { log(`清理站点存储失败: ${String(error)}`) }
+  // 退出后不保留工作台：关闭相关窗口，隐藏主窗口，回到登录界面。
+  if (ticketComposeWindow && !ticketComposeWindow.isDestroyed()) ticketComposeWindow.close()
+  if (ticketBubbleWindow && !ticketBubbleWindow.isDestroyed()) ticketBubbleWindow.destroy()
+  ticketBubbleWindow = undefined
+  updateCenterWindow?.close()
+  stopBusinessHealth()
+  resetNotificationContext(null)
+  mainWindow?.hide()
+  openLoginWindow('', true)
+  log('已退出登录')
+}
+function loadSite(): void {
+  if (!mainWindow) return
+  void (async () => {
+    const session = await ensureSession()
+    if (!session) { openLoginWindow(); return }
+    await enterWorkspace(session)
+  })()
 }
 async function external(url: string): Promise<void> {
   if (!isExternalUrl(url)) return
@@ -466,6 +874,21 @@ function forceLightColorScheme(contents: Electron.WebContents): void {
   } catch (error) {
     log(`业务页浅色主题设置失败: ${String(error)}`)
   }
+}
+/** 附件图片在应用内预览，不再询问是否用系统浏览器打开。 */
+function openMediaPreview(url: string): void {
+  if (mediaPreviewWindow && !mediaPreviewWindow.isDestroyed()) mediaPreviewWindow.close()
+  const win = new BrowserWindow({
+    width: 980, height: 760, minWidth: 420, minHeight: 320, title: `${BRAND.name} · 图片预览`,
+    backgroundColor: '#0b1a2c', autoHideMenuBar: true, show: false,
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, partition: 'persist:nexus-north' }
+  })
+  mediaPreviewWindow = win
+  win.setMenu(null)
+  win.once('ready-to-show', () => win.show())
+  win.on('closed', () => { if (mediaPreviewWindow === win) mediaPreviewWindow = undefined })
+  attachPageContextMenu(win.webContents)
+  void win.loadURL(`desktop://media/?url=${encodeURIComponent(url)}`).catch(error => log(`图片预览打开失败: ${String(error)}`))
 }
 function runContextAction(action: ContextAction, contents: Electron.WebContents, params: Electron.ContextMenuParams): void {
   try {
@@ -493,7 +916,7 @@ function attachPageContextMenu(contents: Electron.WebContents): void {
   contents.on('context-menu', (_event, params) => {
     let url = ''
     try { url = contents.getURL() } catch { return }
-    const allowed = url.startsWith('desktop://home/') || url === 'desktop://offline/' || isInternalNavigation(url, config)
+    const allowed = url.startsWith('desktop://home/') || url.startsWith('desktop://media/') || url === 'desktop://offline/' || isInternalNavigation(url, config)
     if (!allowed) return
     const items = buildPageContextMenu({
       isEditable: params.isEditable,
@@ -511,8 +934,7 @@ function attachPageContextMenu(contents: Electron.WebContents): void {
 function attachWindow(win: BrowserWindow): void {
   if (process.platform !== 'darwin') win.setMenu(null)
   win.setTitle(BRAND.name)
-  if (process.platform !== 'darwin') win.setIcon(path.join(app.getAppPath(), BRAND.icon))
-  if (process.platform === 'win32') win.setAppDetails({ appId: BRAND.appId, appIconPath: path.join(app.getAppPath(), BRAND.windowsIcon), relaunchDisplayName: BRAND.name })
+  if (process.platform === 'win32') win.setAppDetails({ appId: BRAND.appId, appIconPath: windowIcoPath(), relaunchDisplayName: BRAND.name })
   const contents = page(win)
   attachPageContextMenu(contents)
   contents.on('did-finish-load', () => {
@@ -522,17 +944,28 @@ function attachWindow(win: BrowserWindow): void {
   contents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return
     const key = input.key.toLowerCase()
+    const isMac = process.platform === 'darwin'
     const modifier = input.control || input.meta
-    if (win === mainWindow && input.alt && key === 'home') {
+    if (!isMac && win === mainWindow && input.alt && key === 'home') {
       event.preventDefault()
       loadHome()
-    } else if (key === 'f5' || (modifier && key === 'r')) {
+    } else if ((!isMac && key === 'f5') || (modifier && key === 'r')) {
       event.preventDefault()
       if (win === mainWindow && failedUrl) loadSite()
-      else if (input.shift || input.control && key === 'f5') contents.reloadIgnoringCache()
+      else if (input.shift || (!isMac && input.control && key === 'f5')) contents.reloadIgnoringCache()
       else contents.reload()
-    } else if (modifier && key === 'q') { event.preventDefault(); app.quit() }
-    else if (key === 'f11') { event.preventDefault(); win.setFullScreen(!win.isFullScreen()) }
+    } else if (modifier && key === 'q') {
+      event.preventDefault()
+      app.quit()
+    } else if (isMac && input.meta && key === 'w') {
+      // macOS 惯例：⌘W 关闭当前窗口，主窗口只隐藏、应用继续驻留。
+      event.preventDefault()
+      if (win === mainWindow) win.hide()
+      else win.close()
+    } else if (!isMac && key === 'f11') {
+      event.preventDefault()
+      win.setFullScreen(!win.isFullScreen())
+    }
   })
   const guard = (event: Electron.Event, url: string) => {
     if (win === mainWindow && url.startsWith('desktop://action/')) {
@@ -540,6 +973,7 @@ function attachWindow(win: BrowserWindow): void {
       const current = contents.getURL()
       const isHome = current === 'desktop://home/' || current.startsWith('desktop://home/#')
       if (url === 'desktop://action/workspace' && isHome) loadSite()
+      else if (url === 'desktop://action/ticket-compose' && isHome) openTicketComposer()
       else if (url === 'desktop://action/web-update' && isHome) void checkWebVersion(true)
       else if (current === 'desktop://offline/') {
         if (url === 'desktop://action/retry') loadSite()
@@ -548,6 +982,7 @@ function attachWindow(win: BrowserWindow): void {
       }
       return
     }
+    if (isPreviewableMediaUrl(url)) { event.preventDefault(); openMediaPreview(url); return }
     if (url === 'desktop://home/' || url.startsWith('desktop://home/#') || url === 'desktop://offline/' || isInternalNavigation(url, config)) return
     event.preventDefault()
     if (smoke) { log(`SMOKE_UNTRUSTED_NAVIGATION ${url}`); app.exit(1); return }
@@ -563,6 +998,7 @@ function attachWindow(win: BrowserWindow): void {
         webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, partition: 'persist:nexus-north' }
       } }
     }
+    if (isPreviewableMediaUrl(url)) { openMediaPreview(url); return { action: 'deny' } }
     void external(url).catch(error => log(error.message))
     return { action: 'deny' }
   })
@@ -605,7 +1041,7 @@ function setupSession(): void {
       mainWindow?.setProgressBar(-1)
       log(`下载结束: ${state}`)
       if (state === 'completed' && Notification.isSupported()) {
-        const note = new Notification({ title: BRAND.name, body: `下载完成：${item.getFilename()}`, icon: path.join(app.getAppPath(), BRAND.icon) })
+        const note = new Notification({ title: BRAND.name, body: `下载完成：${item.getFilename()}`, icon: windowIcon() })
         note.on('click', () => shell.showItemInFolder(item.getSavePath()))
         note.show()
       } else if (state === 'interrupted') {
@@ -759,7 +1195,7 @@ async function fetchMacDmg(asset: DmgAsset, manual: boolean, useProgress = false
     if (useProgress && updateProgress?.isOpen) updateProgress.ready(asset.version, '打开 DMG')
     else if (mainWindow?.isVisible() && mainWindow.isFocused()) await openDownloadedDmg()
     else if (Notification.isSupported()) {
-      dmgNotice = new Notification({ title: BRAND.name, body: `版本 ${asset.version} 的 DMG 已下载，点击确认打开安装包。`, icon: path.join(app.getAppPath(), BRAND.icon) })
+      dmgNotice = new Notification({ title: BRAND.name, body: `版本 ${asset.version} 的 DMG 已下载，点击确认打开安装包。`, icon: windowIcon() })
       dmgNotice.on('click', () => { showMain(); void openDownloadedDmg().catch(error => log(String(error))) })
       dmgNotice.on('close', () => { dmgNotice = undefined })
       dmgNotice.show()
@@ -1066,6 +1502,8 @@ function makeTray(): void {
   tray.setToolTip(BRAND.name)
   refreshTrayMenu()
   tray.on('double-click', showMain)
+  // Windows 习惯单击唤起工作台；macOS 单击保留状态栏菜单。
+  tray.on('click', () => { if (process.platform !== 'darwin') showMain() })
 }
 function refreshTrayMenu(): void {
   tray?.setContextMenu(buildApplicationMenu())
@@ -1078,9 +1516,10 @@ function runSettingsCommand(command: string): void {
   if (command === 'home') { showMain(); loadHome(); return }
   if (command === 'workspace') { showMain(); loadSite(); return }
   if (command === 'refresh') { showMain(); if (failedUrl) loadSite(); else pageView?.webContents.reload(); return }
+  if (command === 'logout') { void logoutDesktop(); return }
   if (command === 'notify-toggle') {
-    preferences.desktopNotificationsEnabled = preferences.desktopNotificationsEnabled === false
-    savePreferences(); refreshTrayMenu(); return
+    setDesktopNotificationsEnabled(preferences.desktopNotificationsEnabled === false)
+    refreshTrayMenu(); return
   }
   if (command === 'test-notification') { sendTestNotification(); return }
   if (command === 'check-update') { void openUpdateCenter(); return }
@@ -1141,6 +1580,325 @@ function showSettingsMenu(): void {
   menu.once('ready-to-show', () => { menu.show(); menu.focus() })
   void menu.loadURL(`desktop://settings-menu/?${params.toString()}`).catch(error => log(`设置菜单加载失败: ${error.message}`))
 }
+/** 客服工单「连续录入」悬浮窗：置顶小窗，提交后停留在第一步继续录入。 */
+function saveTicketComposeBounds(): void {
+  if (!ticketComposeWindow || ticketComposeWindow.isDestroyed() || ticketComposeWindow.isMinimized()) return
+  preferences.ticketComposeWindow = { bounds: ticketComposeWindow.getNormalBounds(), maximized: false }
+  savePreferences()
+}
+function ticketComposeBounds(): { x: number; y: number; width: number; height: number } {
+  const primary = screen.getPrimaryDisplay().workArea
+  const saved = preferences.ticketComposeWindow?.bounds
+  const area = saved ? screen.getDisplayMatching(saved).workArea : primary
+  // 默认尺寸与 Web 端新建工单弹窗（1480 × 约 960）保持一致，窗口内放大后再由用户自行调整。
+  const fallback = { width: Math.min(1480, area.width - 60), height: Math.min(960, area.height - 60) }
+  const bounds = restoreBounds(saved, [area], area)
+  if (!saved) {
+    return {
+      ...fallback,
+      x: area.x + Math.round((area.width - fallback.width) / 2),
+      y: area.y + Math.round((area.height - fallback.height) / 2)
+    }
+  }
+  return { ...bounds, width: Math.min(bounds.width, area.width), height: Math.min(bounds.height, area.height) }
+}
+function installApplicationMenu(): void {
+  if (process.platform === 'darwin') {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: 'appMenu', label: BRAND.name },
+      { role: 'editMenu' },
+      { role: 'windowMenu' }
+    ]))
+    return
+  }
+  Menu.setApplicationMenu(null)
+}
+/** macOS 的置顶窗口需要显式跨工作区，否则会被其他应用的全屏空间遮住。 */
+function applyAlwaysOnTop(win: BrowserWindow, pinned: boolean): void {
+  win.setAlwaysOnTop(pinned, 'floating')
+  if (process.platform === 'darwin') win.setVisibleOnAllWorkspaces(pinned, { visibleOnFullScreen: pinned })
+}
+function ticketContinuous(): boolean {
+  return preferences.ticketComposeContinuous !== false
+}
+let windowIconPath = ''
+/** 窗口图标必须是磁盘上的真实文件：asar 内路径在 Windows 任务栏会回退成 Electron 图标。 */
+function windowIcoPath(): string {
+  const packaged = path.join(process.resourcesPath, 'app.ico')
+  return app.isPackaged && existsSync(packaged) ? packaged : path.join(app.getAppPath(), BRAND.windowsIcon)
+}
+function windowIcon(): string {
+  return windowIconPath || path.join(app.getAppPath(), BRAND.icon)
+}
+function ticketPinned(): boolean {
+  return preferences.ticketComposePinned !== false
+}
+function ticketTitleHeight(): number {
+  return process.platform === 'darwin' ? 38 : 32
+}
+function layoutTicketComposer(): void {
+  if (!ticketComposeWindow || ticketComposeWindow.isDestroyed()) return
+  const [width, height] = ticketComposeWindow.getContentSize()
+  const top = ticketTitleHeight()
+  if (ticketComposeNav) ticketComposeNav.setBounds({ x: 0, y: 0, width, height: top })
+  if (ticketComposeView) ticketComposeView.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) })
+}
+function toggleTicketPin(): boolean {
+  const pinned = !ticketPinned()
+  preferences.ticketComposePinned = pinned
+  savePreferences()
+  if (ticketComposeWindow && !ticketComposeWindow.isDestroyed()) applyAlwaysOnTop(ticketComposeWindow, pinned)
+  if (ticketComposeNav && !ticketComposeNav.webContents.isDestroyed()) {
+    ticketComposeNav.webContents.send('ticket-nav:pin-state', pinned)
+  }
+  log(`工单悬浮窗置顶：${pinned ? '开' : '关'}`)
+  return pinned
+}
+/** 工单窗最小化后贴边显示的悬浮球，点一下恢复窗口。 */
+function showTicketBubble(): void {
+  if (!ticketComposeWindow || ticketComposeWindow.isDestroyed()) return
+  if (ticketBubbleWindow && !ticketBubbleWindow.isDestroyed()) { ticketBubbleWindow.showInactive(); return }
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
+  const size = 64
+  const saved = preferences.ticketBubblePosition
+  const bubble = new BrowserWindow({
+    width: size, height: size,
+    x: saved?.x ?? area.x + area.width - size - 18,
+    y: saved?.y ?? area.y + Math.round(area.height / 2 - size / 2),
+    frame: false, transparent: true, resizable: false, movable: true, skipTaskbar: true,
+    alwaysOnTop: true, hasShadow: false, show: false, focusable: true,
+    webPreferences: {
+      nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+      partition: 'persist:nexus-north',
+      preload: path.join(__dirname, '..', 'preload', 'windows', 'bubble.cjs')
+    }
+  })
+  ticketBubbleWindow = bubble
+  bubble.setMenu(null)
+  bubble.setAlwaysOnTop(true, 'floating')
+  if (process.platform === 'darwin') bubble.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  bubble.on('closed', () => { if (ticketBubbleWindow === bubble) ticketBubbleWindow = undefined })
+  bubble.once('ready-to-show', () => {
+    if (saved) {
+      const pos = clampBubblePosition(saved.x, saved.y)
+      bubble.setPosition(pos.x, pos.y)
+    }
+    bubble.showInactive()
+  })
+  void bubble.loadURL('desktop://bubble/').catch(error => log(`工单悬浮球加载失败: ${String(error)}`))
+}
+function restoreTicketComposer(): void {
+  if (ticketBubbleWindow && !ticketBubbleWindow.isDestroyed()) ticketBubbleWindow.destroy()
+  ticketBubbleWindow = undefined
+  const win = ticketComposeWindow
+  if (!win || win.isDestroyed()) return
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+  applyAlwaysOnTop(win, ticketPinned())
+}
+function clampBubblePosition(x: number, y: number): { x: number; y: number } {
+  const bubble = ticketBubbleWindow
+  if (!bubble || bubble.isDestroyed()) return { x, y }
+  const [width, height] = bubble.getSize()
+  const area = screen.getDisplayNearestPoint({ x: Math.round(x + width / 2), y: Math.round(y + height / 2) }).workArea
+  return {
+    x: Math.min(Math.max(Math.round(x), area.x), area.x + area.width - width),
+    y: Math.min(Math.max(Math.round(y), area.y), area.y + area.height - height)
+  }
+}
+function moveTicketBubble(x: number, y: number): void {
+  const bubble = ticketBubbleWindow
+  if (!bubble || bubble.isDestroyed()) return
+  const position = clampBubblePosition(x, y)
+  bubble.setPosition(position.x, position.y)
+}
+/** 拖动结束后吸附到最近的屏幕边缘，并记住位置。 */
+function snapTicketBubble(): { x: number; y: number } {
+  const bubble = ticketBubbleWindow
+  if (!bubble || bubble.isDestroyed()) return { x: 0, y: 0 }
+  const [width, height] = bubble.getSize()
+  const bounds = bubble.getBounds()
+  const area = screen.getDisplayNearestPoint({ x: bounds.x + width / 2, y: bounds.y + height / 2 }).workArea
+  const margin = 12
+  const edges = [
+    { edge: 'left', distance: Math.abs(bounds.x - (area.x + margin)), x: area.x + margin, y: bounds.y },
+    { edge: 'right', distance: Math.abs(bounds.x - (area.x + area.width - width - margin)), x: area.x + area.width - width - margin, y: bounds.y },
+    { edge: 'top', distance: Math.abs(bounds.y - (area.y + margin)), x: bounds.x, y: area.y + margin },
+    { edge: 'bottom', distance: Math.abs(bounds.y - (area.y + area.height - height - margin)), x: bounds.x, y: area.y + area.height - height - margin }
+  ].sort((left, right) => left.distance - right.distance)
+  const target = clampBubblePosition(edges[0].x, edges[0].y)
+  bubble.setPosition(target.x, target.y)
+  preferences.ticketBubblePosition = target
+  savePreferences()
+  log(`悬浮球贴边 ${edges[0].edge} (${target.x},${target.y})`)
+  return target
+}
+async function openTicketComposer(): Promise<void> {
+  // 未登录不允许直接打开工单窗，避免退出登录后仍能操作业务。
+  const session = await sessions().read()
+  if (!session) {
+    openLoginWindow('登录后才能新建客服工单', true)
+    return
+  }
+  if (ticketComposeWindow && !ticketComposeWindow.isDestroyed()) {
+    ticketComposeWindow.show()
+    ticketComposeWindow.moveTop()
+    ticketComposeWindow.focus()
+    // 复用时同步标题栏与页面状态，避免界面勾选与页面判断不一致。
+    if (ticketComposeView && !ticketComposeView.webContents.isDestroyed()) {
+      ticketComposeView.webContents.send('nexus:continuous', ticketContinuous())
+    }
+    return
+  }
+  const win = new BrowserWindow({
+    ...ticketComposeBounds(), minWidth: 480, minHeight: 560,
+    title: '新建客服工单', backgroundColor: '#f5f7fb', alwaysOnTop: ticketPinned(), show: false,
+    ...(process.platform === 'win32'
+      ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#f5f7fb', symbolColor: '#334155', height: 32 } }
+      : process.platform === 'darwin'
+        ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 12, y: 10 } }
+        : { frame: false })
+  })
+  ticketComposeWindow = win
+  win.setMenu(null)
+  applyAlwaysOnTop(win, ticketPinned())
+
+  const page = new WebContentsView({ webPreferences: {
+    nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+    partition: 'persist:nexus-north',
+    preload: path.join(__dirname, '..', 'preload', 'pages', 'ticket-compose.cjs'),
+    additionalArguments: [`--nexus-origin=${new URL(config.siteUrl).origin}`, `--nexus-continuous=${ticketContinuous() ? '1' : '0'}`]
+  } })
+  ticketComposeView = page
+  page.setBackgroundColor('#f5f7fb')
+  win.contentView.addChildView(page)
+  attachPageContextMenu(page.webContents)
+  page.webContents.setWindowOpenHandler(({ url }) => {
+    if (isPreviewableMediaUrl(url)) { openMediaPreview(url); return { action: 'deny' } }
+    void external(url).catch(error => log(error.message))
+    return { action: 'deny' }
+  })
+
+  const nav = new WebContentsView({ webPreferences: {
+    nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+    partition: 'persist:nexus-north',
+    preload: path.join(__dirname, '..', 'preload', 'windows', 'ticket-nav.cjs')
+  } })
+  ticketComposeNav = nav
+  nav.setBackgroundColor('#f5f7fb')
+  win.contentView.addChildView(nav)
+  const mode = process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'mac' : ''
+  void nav.webContents.loadURL(`desktop://ticket-nav/?pinned=${ticketPinned() ? '1' : '0'}&continuous=${ticketContinuous() ? '1' : '0'}&mode=${mode}`)
+    .catch(error => log(`工单标题栏加载失败: ${String(error)}`))
+  layoutTicketComposer()
+
+  const scheduleSave = () => {
+    if (ticketComposeSaveTimer) clearTimeout(ticketComposeSaveTimer)
+    ticketComposeSaveTimer = setTimeout(saveTicketComposeBounds, 300)
+  }
+  win.on('resize', () => { layoutTicketComposer(); scheduleSave() })
+  win.on('move', scheduleSave)
+  // 最小化不落到任务栏：隐藏窗口并显示贴边悬浮球。
+  win.on('minimize', () => { win.hide(); showTicketBubble() })
+  win.on('close', saveTicketComposeBounds)
+  win.on('closed', () => {
+    if (ticketComposeWindow === win) ticketComposeWindow = undefined
+    if (ticketComposeView && !ticketComposeView.webContents.isDestroyed()) ticketComposeView.webContents.close()
+    ticketComposeView = undefined
+    if (ticketComposeNav && !ticketComposeNav.webContents.isDestroyed()) ticketComposeNav.webContents.close()
+    ticketComposeNav = undefined
+    if (ticketBubbleWindow && !ticketBubbleWindow.isDestroyed()) ticketBubbleWindow.destroy()
+    ticketBubbleWindow = undefined
+    if (ticketComposeSaveTimer) clearTimeout(ticketComposeSaveTimer)
+    ticketComposeSaveTimer = undefined
+  })
+  // 创建后立即显示：页面首次加载可能较慢，等 ready-to-show 会让用户以为没反应。
+  win.show()
+  win.moveTop()
+  win.focus()
+  win.once('ready-to-show', () => {
+    applyAlwaysOnTop(win, ticketPinned())
+    layoutTicketComposer()
+  })
+  // 登录跳转可能丢掉查询串；回到工单页后补回嵌入参数，最多重试两次避免异常循环。
+  let composeRedirects = 0
+  page.webContents.on('did-navigate', (_event, url) => {
+    try {
+      const target = new URL(url)
+      if (target.pathname.replace(/\/+$/, '').endsWith(config.ticketComposePath.replace(/\/+$/, ''))
+        && target.searchParams.get('embed') !== 'create-ticket' && composeRedirects < 2) {
+        composeRedirects++
+        void page.webContents.loadURL(buildTicketComposeUrl(config.siteUrl, config.ticketComposePath))
+          .catch(error => log(`工单悬浮窗恢复嵌入模式失败: ${String(error)}`))
+      }
+    } catch { /* 忽略无法解析的地址 */ }
+  })
+  void (async () => {
+    try {
+      // 先在同源页面写入令牌：从首页直接开工单窗时，工作台可能还没写过登录态。
+      await page.webContents.loadURL(new URL('/login', config.siteUrl).href)
+      await page.webContents.executeJavaScript(buildSeedScript(session, config.tenantId))
+    } catch (error) {
+      log(`工单悬浮窗写入登录状态失败: ${String(error)}`)
+    }
+    try {
+      await page.webContents.loadURL(buildTicketComposeUrl(config.siteUrl, config.ticketComposePath))
+    } catch (error) {
+      log(`工单悬浮窗加载失败: ${String(error)}`)
+    }
+  })()
+}
+
+function setupTicketComposeIpc(): void {
+  ipcMain.handle('ticket-nav:pin-toggle', event => {
+    if (!ticketComposeNav || ticketComposeNav.webContents.isDestroyed() || event.sender !== ticketComposeNav.webContents) return ticketPinned()
+    return toggleTicketPin()
+  })
+  ipcMain.handle('compose-bubble:position', event => {
+    if (!ticketBubbleWindow || ticketBubbleWindow.isDestroyed() || event.sender !== ticketBubbleWindow.webContents) return null
+    return ticketBubbleWindow.getBounds()
+  })
+  ipcMain.on('compose-bubble:move', (event, input: unknown) => {
+    if (!ticketBubbleWindow || ticketBubbleWindow.isDestroyed() || event.sender !== ticketBubbleWindow.webContents) return
+    const value = input as { x?: unknown; y?: unknown }
+    if (!value || !Number.isFinite(value.x) || !Number.isFinite(value.y)) return
+    moveTicketBubble(Number(value.x), Number(value.y))
+  })
+  ipcMain.handle('compose-bubble:settle', event => {
+    if (!ticketBubbleWindow || ticketBubbleWindow.isDestroyed() || event.sender !== ticketBubbleWindow.webContents) return null
+    return snapTicketBubble()
+  })
+  ipcMain.handle('ticket-nav:continuous', (event, value: unknown) => {
+    if (!ticketComposeNav || ticketComposeNav.webContents.isDestroyed() || event.sender !== ticketComposeNav.webContents) return ticketContinuous()
+    preferences.ticketComposeContinuous = value !== false
+    savePreferences()
+    if (ticketComposeView && !ticketComposeView.webContents.isDestroyed()) ticketComposeView.webContents.send('nexus:continuous', value !== false)
+    log(`工单窗口持续新建：${ticketContinuous() ? '开' : '关'}`)
+    return ticketContinuous()
+  })
+  ipcMain.on('compose-bubble:restore', event => {
+    if (ticketBubbleWindow && !ticketBubbleWindow.isDestroyed() && event.sender === ticketBubbleWindow.webContents) restoreTicketComposer()
+  })
+  ipcMain.on('ticket-nav:close', event => {
+    if (ticketComposeNav && !ticketComposeNav.webContents.isDestroyed() && event.sender === ticketComposeNav.webContents) ticketComposeWindow?.close()
+  })
+  const fromCompose = (event: Electron.IpcMainEvent) => Boolean(ticketComposeView && !ticketComposeView.webContents.isDestroyed() && event.sender === ticketComposeView.webContents)
+  ipcMain.on('ticket-compose:event', (event, payload: unknown) => {
+    if (!fromCompose(event)) return
+    const parsed = parseTicketComposeEvent(payload)
+    if (!parsed) return
+    if (parsed.event === 'created') {
+      log(`工单悬浮窗已创建工单${parsed.ticketNo ? ` ${parsed.ticketNo}` : ''}`)
+      if (!ticketContinuous()) ticketComposeWindow?.minimize()
+      notifyTicketCreated(parsed.ticketNo)
+      return
+    }
+    if (parsed.event === 'closed') ticketComposeWindow?.close()
+  })
+  ipcMain.on('ticket-compose:close', event => { if (fromCompose(event)) ticketComposeWindow?.close() })
+  ipcMain.on('ticket-compose:minimize', event => { if (fromCompose(event)) ticketComposeWindow?.minimize() })
+}
 async function openUpdateCenter(): Promise<void> {
   if (!mainWindow) return
   if (!updateCenterWindow || updateCenterWindow.isDestroyed()) {
@@ -1149,7 +1907,7 @@ async function openUpdateCenter(): Promise<void> {
       minimizable: false, maximizable: false, fullscreenable: false, show: false, backgroundColor: '#0a1828',
       webPreferences: {
         nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
-        partition: 'persist:nexus-north', preload: path.join(__dirname, '..', 'preload', 'update-center.cjs')
+        partition: 'persist:nexus-north', preload: path.join(__dirname, '..', 'preload', 'windows', 'update-center.cjs')
       }
     })
     updateCenterWindow.setMenu(null)
@@ -1245,9 +2003,10 @@ function buildApplicationMenu(): Menu {
   return Menu.buildFromTemplate([
     { label: '进入工作台', click: () => { showMain(); loadSite() } }, { label: '公司首页', click: () => { showMain(); loadHome() } },
     { label: '刷新页面', click: () => { showMain(); if (failedUrl) loadSite(); else pageView?.webContents.reload() } },
+    { label: '退出登录', click: () => afterMenuClose(() => { void logoutDesktop() }) },
     { type: 'separator' },
     { label: '桌面业务通知', type: 'checkbox', checked: preferences.desktopNotificationsEnabled !== false, click: item => {
-      preferences.desktopNotificationsEnabled = item.checked; savePreferences(); refreshTrayMenu()
+      setDesktopNotificationsEnabled(item.checked); refreshTrayMenu()
     } },
     { label: '发送测试通知', click: () => afterMenuClose(sendTestNotification) },
     ...(process.platform === 'darwin' ? [{ label: '打开系统通知设置', click: () => { void shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension') } }] : []),
@@ -1268,7 +2027,7 @@ function registerDesktopProtocol(): void {
   desktopProtocolRegistered = true
   session.fromPartition('persist:nexus-north').protocol.handle('desktop', request => {
     const local = new URL(request.url)
-    if (local.hostname === 'assets' && local.pathname === '/app.png') return net.fetch(pathToFileURL(path.join(app.getAppPath(), BRAND.icon)).href)
+    if (local.hostname === 'assets' && local.pathname === '/app.png') return net.fetch(pathToFileURL(windowIcon()).href)
     if (local.hostname === 'settings-menu') {
       const files: Record<string, string> = { '/': 'menu.html', '/menu.css': 'menu.css', '/menu.js': 'menu.js' }
       const file = files[local.pathname] || ''
@@ -1323,12 +2082,121 @@ function registerDesktopProtocol(): void {
       const html = readFileSync(path.join(rendererRoot, 'workspace-nav', 'workspace-nav.html'), 'utf8').replace('<body>', `<body class="${mode}${workspace}">`)
       return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })
     }
+    if (local.hostname === 'media' && local.pathname === '/') {
+      return new Response(readFileSync(path.join(rendererRoot, 'media', 'preview.html')), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })
+    }
+    if (local.hostname === 'ticket-nav' && local.pathname === '/') {
+      const mode = local.searchParams.get('mode') === 'win' ? 'win' : local.searchParams.get('mode') === 'mac' ? 'mac' : ''
+      const html = readFileSync(path.join(rendererRoot, 'ticket-nav', 'index.html'), 'utf8')
+        .replace('<body>', `<body class="${mode}">`)
+      return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })
+    }
+    if (local.hostname === 'bubble' && local.pathname === '/') {
+      return new Response(readFileSync(path.join(rendererRoot, 'bubble', 'index.html')), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })
+    }
+    if (local.hostname === 'login') {
+      const files: Record<string, string> = { '/': 'index.html', '/login.css': 'login.css', '/login.js': 'login.js' }
+      const file = files[local.pathname] || ''
+      if (!file) return new Response('', { status: 404 })
+      const contentType = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8'
+      return new Response(readFileSync(path.join(rendererRoot, 'login', file)), { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } })
+    }
     if (local.hostname !== 'offline' && local.hostname !== 'loading') return new Response('', { status: 404 })
     return new Response(statusPage(local.hostname === 'loading', problem, config.siteUrl, BRAND.name), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })
   })
 }
+function createMainWindow(): void {
+  log('创建主窗口')
+  const primary = screen.getPrimaryDisplay().workArea
+const bounds = restoreBounds(preferences.window?.bounds, screen.getAllDisplays().map(display => display.workArea), primary)
+// 若偏好记录为最大化，直接用最大化等效几何创建窗口（含 Windows 8px overshoot），
+// 避免隐藏窗口调用 maximize() 时先短暂显示产生白边。
+const startupWindow = preferences.window?.maximized
+  ? { width: primary.width + 16, height: primary.height + 16, x: primary.x - 8, y: primary.y - 8 }
+  : bounds
+mainWindow = new BrowserWindow({
+  ...startupWindow, title: BRAND.name, minWidth: Math.min(1000, bounds.width), minHeight: Math.min(680, bounds.height), show: false, backgroundColor: '#26364b',
+  paintWhenInitiallyHidden: true,
+  ...(process.platform === 'win32'
+    ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#22333f', symbolColor: '#edf6ff', height: 32 } }
+    : process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 12 } }
+      : {}),
+  webPreferences: {
+    nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false,
+    partition: 'persist:nexus-north', backgroundThrottling: false,
+    preload: path.join(__dirname, '..', 'preload', 'pages', 'app.cjs'), additionalArguments: [`--nexus-origin=${new URL(config.siteUrl).origin}`, `--nexus-continuous=${ticketContinuous() ? '1' : '0'}`]
+  }
+})
+pageView = new WebContentsView({ webPreferences: {
+  nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+  partition: 'persist:nexus-north', backgroundThrottling: false,
+  preload: path.join(__dirname, '..', 'preload', 'pages', 'app.cjs'), additionalArguments: [`--nexus-origin=${new URL(config.siteUrl).origin}`, `--nexus-continuous=${ticketContinuous() ? '1' : '0'}`]
+} })
+mainWindow.contentView.addChildView(pageView)
+pageView.setBackgroundColor('#26364b')
+// Web 自己退出登录（跳回 /login）时同步清除本机会话，避免再次进入工作台还带着旧令牌。
+pageView.webContents.on('did-navigate', (_event, url) => {
+  if (seedingSession) return
+  void (async () => {
+    try {
+      const pathname = new URL(url).pathname.replace(/\/+$/, '')
+      if (!pathname.endsWith('/login')) return
+      const existing = await sessions().read()
+      if (!existing) return
+      sessions().clear()
+      void updateWorkspaceProfile()
+      log('检测到 Web 已退出登录，已清除本机会话')
+    } catch { /* 非 HTTP 地址忽略 */ }
+  })()
+})
+layoutPage()
+attachWindow(mainWindow)
+mainWindow.on('resize', scheduleSave)
+mainWindow.on('move', scheduleSave)
+mainWindow.on('maximize', scheduleSave)
+mainWindow.on('unmaximize', scheduleSave)
+mainWindow.on('show', () => { layoutPage(); positionWorkspaceNavigation() })
+mainWindow.on('resize', () => { layoutPage(); positionWorkspaceNavigation(); if (loadingView && mainWindow) { const [width, height] = mainWindow.getContentSize(); const top = titlebarHeight(); loadingView.setBounds({ x: 0, y: top, width, height: height - top }) } })
+mainWindow.once('ready-to-show', () => {
+  // The main window is shown only by the startup hand-off below.
+  // Keep its native background in sync with the custom titlebar.
+  mainWindow?.setBackgroundColor('#26364b')
+})
+page().on('did-start-navigation', (_event, url, inPlace, isMainFrame) => {
+  if (isMainFrame && !inPlace) resetNotificationContext(null)
+  if (isMainFrame && !inPlace && isInternalNavigation(url, config)) { beginLoading(); showWorkspaceNavigation(); forceLightColorScheme(page()) }
+  else if (isMainFrame && !inPlace) { showWorkspaceNavigation(false) }
+})
+page().on('did-navigate', (_event, url, responseCode) => {
+  if (isInternalNavigation(url, config) && responseCode >= 400) showFailure(responseCode)
+})
+page().on('did-finish-load', () => {
+  endLoading()
+})
+page().on('did-fail-load', (_event, code, _description, url, isMainFrame) => {
+  if (isMainFrame && code !== -3 && !url.startsWith('desktop:')) showFailure(code)
+})
+mainWindow.on('close', event => {
+  saveWindow()
+  if (quitting) return
+  event.preventDefault()
+  // macOS 惯例：关闭窗口只隐藏，应用继续驻留 Dock，退出走 ⌘Q 或菜单。
+  if (process.platform === 'darwin') { mainWindow?.hide(); return }
+  void requestClose().catch(error => log(`关闭窗口失败: ${String(error)}`))
+})
+mainWindow.on('closed', () => {
+  mainWindow = undefined
+  if (!quitting && process.platform !== 'darwin') app.quit()
+})
+}
+
 async function start(): Promise<void> {
+  bootLog('start() entered')
+  installApplicationMenu()
   if (process.platform === 'win32') app.setAppUserModelId(BRAND.appId)
+  const packagedIcon = path.join(process.resourcesPath, 'app.png')
+  windowIconPath = app.isPackaged && existsSync(packagedIcon) ? packagedIcon : path.join(app.getAppPath(), BRAND.icon)
   logger = new RotatingLogger(app.getPath('logs'))
   preferencesFile = path.join(app.getPath('userData'), 'preferences.json')
   preferences = readPreferences(preferencesFile)
@@ -1338,78 +2206,35 @@ async function start(): Promise<void> {
   config = loadConfig(defaultPath, overridePath, app.isPackaged ? undefined : process.env.NEXUS_DESKTOP_URL, !app.isPackaged)
   let closeFixture: (() => void) | undefined
   if (smoke && process.argv.includes('--smoke-notifications')) {
-    const fixture = await (await import('./smoke-notifications')).notificationFixture()
+    const fixture = await (await import('./smoke/smoke-notifications')).notificationFixture()
     config.siteUrl = fixture.url; config.allowedOrigins = [new URL(fixture.url).origin]; closeFixture = fixture.close
   }
   registerDesktopProtocol()
   setupSession()
   setupNotificationBridge()
   setupUpdateCenterIpc()
+  setupTicketComposeIpc()
+  setupLoginIpc()
   if (!smoke) await completeStartup(presentStartup())
-  const primary = screen.getPrimaryDisplay().workArea
-  const bounds = restoreBounds(preferences.window?.bounds, screen.getAllDisplays().map(display => display.workArea), primary)
-  // 若偏好记录为最大化，直接用最大化等效几何创建窗口（含 Windows 8px overshoot），
-  // 避免隐藏窗口调用 maximize() 时先短暂显示产生白边。
-  const startupWindow = preferences.window?.maximized
-    ? { width: primary.width + 16, height: primary.height + 16, x: primary.x - 8, y: primary.y - 8 }
-    : bounds
-  mainWindow = new BrowserWindow({
-    ...startupWindow, title: BRAND.name, minWidth: Math.min(1000, bounds.width), minHeight: Math.min(680, bounds.height), show: false, backgroundColor: '#26364b',
-    paintWhenInitiallyHidden: true,
-    icon: path.join(app.getAppPath(), BRAND.icon),
-    ...(process.platform === 'win32'
-      ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#22333f', symbolColor: '#edf6ff', height: 32 } }
-      : process.platform === 'darwin'
-        ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 12 } }
-        : {}),
-    webPreferences: {
-      nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false,
-      partition: 'persist:nexus-north', backgroundThrottling: false,
-      preload: path.join(__dirname, '..', 'preload', 'app.cjs'), additionalArguments: [`--nexus-origin=${new URL(config.siteUrl).origin}`]
+  // 启动动画结束即关闭启动页：它始终置顶，若留到进入首页才关，会盖住登录窗口并拦截点击。
+  if (!smoke) closeSplash()
+  if (!smoke) {
+    // 强制登录：认证通过前不创建主窗口，先显示登录或自动登录窗口。
+    const ready = await runLoginGate()
+    if (!ready) return
+  }
+  createMainWindow()
+  // 主窗口已创建，登录窗口可以安全关闭；同时解除“登录期间不退出”的保护。
+  loginGateActive = false
+  closeLoginWindow()
+  const smokeWindow = mainWindow!
+    const seedSmokeSession = async (): Promise<void> => {
+      if (sessions().hasStored()) return
+      await sessions().write({
+        accessToken: 'smoke-access', refreshToken: 'smoke-refresh',
+        expiresTime: new Date(Date.now() + 3600_000).toISOString(), userId: 1, username: 'smoke', nickname: '冒烟账号'
+      })
     }
-  })
-  pageView = new WebContentsView({ webPreferences: {
-    nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
-    partition: 'persist:nexus-north', backgroundThrottling: false,
-    preload: path.join(__dirname, '..', 'preload', 'app.cjs'), additionalArguments: [`--nexus-origin=${new URL(config.siteUrl).origin}`]
-  } })
-  mainWindow.contentView.addChildView(pageView)
-  pageView.setBackgroundColor('#26364b')
-  layoutPage()
-  attachWindow(mainWindow)
-  mainWindow.on('resize', scheduleSave)
-  mainWindow.on('move', scheduleSave)
-  mainWindow.on('maximize', scheduleSave)
-  mainWindow.on('unmaximize', scheduleSave)
-  mainWindow.on('show', () => { layoutPage(); positionWorkspaceNavigation() })
-  mainWindow.on('resize', () => { layoutPage(); positionWorkspaceNavigation(); if (loadingView && mainWindow) { const [width, height] = mainWindow.getContentSize(); const top = titlebarHeight(); loadingView.setBounds({ x: 0, y: top, width, height: height - top }) } })
-  mainWindow.once('ready-to-show', () => {
-    // The main window is shown only by the startup hand-off below.
-    // Keep its native background in sync with the custom titlebar.
-    mainWindow?.setBackgroundColor('#26364b')
-  })
-  page().on('did-start-navigation', (_event, url, inPlace, isMainFrame) => {
-    if (isMainFrame && !inPlace) resetNotificationContext(null)
-    if (isMainFrame && !inPlace && isInternalNavigation(url, config)) { beginLoading(); showWorkspaceNavigation(); forceLightColorScheme(page()) }
-    else if (isMainFrame && !inPlace) { showWorkspaceNavigation(false) }
-  })
-  page().on('did-navigate', (_event, url, responseCode) => {
-    if (isInternalNavigation(url, config) && responseCode >= 400) showFailure(responseCode)
-  })
-  page().on('did-finish-load', () => {
-    endLoading()
-  })
-  page().on('did-fail-load', (_event, code, _description, url, isMainFrame) => {
-    if (isMainFrame && code !== -3 && !url.startsWith('desktop:')) showFailure(code)
-  })
-  mainWindow.on('close', event => {
-    saveWindow()
-    if (!quitting) { event.preventDefault(); void requestClose().catch(error => log(`关闭窗口失败: ${String(error)}`)) }
-  })
-  mainWindow.on('closed', () => { mainWindow = undefined; if (!quitting) app.quit() })
-  Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([
-    { role: 'appMenu', label: BRAND.name }, { role: 'editMenu' }, { role: 'windowMenu' }
-  ]) : null)
   if (smoke) {
     if (process.argv.includes('--smoke-client-badge')) {
       updateAvailableVersion = '0.2.45'
@@ -1435,7 +2260,7 @@ async function start(): Promise<void> {
       return
     }
     if (process.argv.includes('--smoke-update-progress')) {
-      updateProgress = new UpdateProgressWindow({ parent: () => mainWindow, install: () => {}, later: () => {} })
+      updateProgress = new UpdateProgressWindow({ parent: () => smokeWindow, install: () => {}, later: () => {} })
       updateProgress.show({
         phase: 'downloading', version: '0.2.29', percent: 42, transferred: 47_500_000, total: 113_150_000,
         bytesPerSecond: 6_300_000, etaSeconds: 11, message: '更新正在后台下载，完成后可在这里直接安装。', actionLabel: '立即更新'
@@ -1485,7 +2310,7 @@ async function start(): Promise<void> {
         detail: '当前版本：0.2.28。选择“稍后”不会下载，下载完成后仍由你确认安装。',
         buttons: ['稍后', '立即下载'], defaultId: 1, cancelId: 0,
         checkboxLabel: '记住我的选择（可在设置中修改）', checkboxChecked: false
-      }, mainWindow)
+      }, smokeWindow)
       let dialogWindow: BrowserWindow | undefined
       for (let attempt = 0; attempt < 50 && !dialogWindow; attempt++) {
         dialogWindow = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().startsWith('desktop://dialog/'))
@@ -1532,8 +2357,8 @@ async function start(): Promise<void> {
     }
     if (process.argv.includes('--smoke-experience')) {
       const timeout = setTimeout(() => { log('EXPERIENCE_SMOKE_TIMEOUT'); app.exit(1) }, 30000)
-      const { runExperienceSmoke } = await import('./smoke-experience')
-      await runExperienceSmoke(mainWindow, {
+      const { runExperienceSmoke } = await import('./smoke/smoke-experience')
+      await runExperienceSmoke(smokeWindow, {
         setSite: url => { config.siteUrl = url; config.allowedOrigins = [new URL(url).origin] },
         contents: page(), loadHome, loadSite, hasLoading: () => Boolean(loadingView), saveWindow, preferencesFile
       })
@@ -1545,10 +2370,21 @@ async function start(): Promise<void> {
     const online = dingLogin || process.argv.includes('--smoke-site')
     const timeout = setTimeout(() => { log('SMOKE_TIMEOUT'); app.exit(1) }, 45000)
     await page().loadURL(online ? config.siteUrl : 'desktop://home/')
+    if (process.argv.includes('--smoke-site-text')) {
+      // 发布前端后用它确认真实运行时不白屏：登录页至少应渲染出可读文本。
+      let bodyText = 0
+      for (let attempt = 0; attempt < 20; attempt++) {
+        bodyText = await page().executeJavaScript('document.body.innerText.trim().length')
+        if (bodyText > 20) break
+        await new Promise(resolve => setTimeout(resolve, 300))
+      }
+      log(`SITE_TEXT_SMOKE ${JSON.stringify({ bodyText })}`)
+      if (!(bodyText > 20)) throw new Error('站点渲染为空白页')
+    }
     if (process.argv.includes('--smoke-home')) {
       startBusinessHealth()
-      const { smokeHome } = await import('./smoke-home')
-      await smokeHome(mainWindow, page(), process.env.NEXUS_HOME_SCREENSHOT_DIR)
+      const { smokeHome } = await import('./smoke/smoke-home')
+      await smokeHome(smokeWindow, page(), process.env.NEXUS_HOME_SCREENSHOT_DIR)
       if (process.argv.includes('--smoke-update-center')) {
         await openUpdateCenter()
         await new Promise(resolve => setTimeout(resolve, 300))
@@ -1585,6 +2421,395 @@ async function start(): Promise<void> {
         if (!snapshot.notesPresent || snapshot.notesRadius !== '12px') throw new Error('更新中心更新说明区域或样式未加载')
       }
     }
+    if (process.argv.includes('--smoke-media-preview')) {
+      openMediaPreview('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==')
+      await new Promise(resolve => setTimeout(resolve, 800))
+      const preview = mediaPreviewWindow
+      if (!preview) throw new Error('图片预览窗口未创建')
+      const previewState = await preview.webContents.executeJavaScript(`(async () => {
+        const image = document.getElementById('image')
+        if (!image.complete) await new Promise(resolve => { image.onload = resolve; image.onerror = resolve })
+        return {
+          width: image.naturalWidth,
+          protocol: location.protocol,
+          errorHidden: getComputedStyle(document.getElementById('error')).display === 'none'
+        }
+      })()`)
+      log(`MEDIA_PREVIEW_SMOKE ${JSON.stringify(previewState)}`)
+      if (previewState.protocol !== 'desktop:' || !previewState.width) throw new Error('附件图片未在应用内预览')
+      preview.close()
+    }
+    if (process.argv.includes('--smoke-desktop-login')) {
+      // 1. 令牌注入脚本在真实页面执行，确认 Web 缓存键可写可清
+      const seeded = await page().executeJavaScript(buildSeedScript({
+        accessToken: 'smoke-access', refreshToken: 'smoke-refresh', expiresTime: new Date(Date.now() + 3600_000).toISOString(), userId: 1
+      }, '1'))
+      const stored = await page().executeJavaScript(`({ access: Boolean(localStorage.getItem('ACCESS_TOKEN')), tenant: Boolean(localStorage.getItem('tenantId')) })`)
+      await page().executeJavaScript(CLEAR_WEB_SESSION_SCRIPT)
+      const cleared = await page().executeJavaScript(`localStorage.getItem('ACCESS_TOKEN') === null`)
+      log(`DESKTOP_SEED_SMOKE ${JSON.stringify({ seeded, ...stored, cleared })}`)
+      if (!seeded || !stored.access || !stored.tenant || !cleared) throw new Error('登录令牌注入 Web 失败')
+      // 2. 登录窗口渲染与桥接
+      openLoginWindow('冒烟测试')
+      await new Promise(resolve => setTimeout(resolve, 600))
+      const loginWin = loginWindow
+      if (!loginWin) throw new Error('登录窗口未创建')
+      const loginState = await loginWin.webContents.executeJavaScript(`({
+        inputs: document.querySelectorAll('input').length,
+        bridge: typeof window.desktopLogin,
+        title: document.querySelector('h1')?.textContent,
+        error: document.querySelector('#error')?.textContent,
+        errorVisible: document.querySelector('#error')?.hidden === false,
+        ding: document.querySelector('#ding')?.textContent || ''
+      })`)
+      log(`DESKTOP_LOGIN_SMOKE ${JSON.stringify(loginState)}`)
+      if (loginState.inputs !== 2 || loginState.bridge !== 'object' || loginState.title !== '登录工作台') throw new Error('登录窗口结构不正确')
+      await loginWin.webContents.executeJavaScript(`window.desktopLogin.cancel(), true`)
+      await new Promise(resolve => setTimeout(resolve, 300))
+      if (loginWindow) throw new Error('取消后登录窗口未关闭')
+    }
+    if (process.argv.includes('--smoke-auto-success')) {
+      // 模拟“会话有效”的自动登录：闸门应放行，并且登录窗口由启动流程关闭。
+      await sessions().write({
+        accessToken: 'smoke-access', refreshToken: 'smoke-refresh',
+        expiresTime: new Date(Date.now() + 3600_000).toISOString(), userId: 1, username: 'smoke', nickname: '冒烟账号'
+      })
+      const gateResult = await runLoginGate()
+      await new Promise(resolve => setTimeout(resolve, 400))
+      const state = { gateResult, windowClosed: !loginWindow }
+      log(`AUTO_SUCCESS_SMOKE ${JSON.stringify(state)}`)
+      if (!gateResult || !state.windowClosed) throw new Error('自动登录成功后应关闭登录窗口并放行启动')
+      sessions().clear()
+    }
+    if (process.argv.includes('--smoke-auto-login')) {
+      await sessions().write({
+        accessToken: 'smoke-access', refreshToken: 'smoke-refresh',
+        // 故意使用临近过期的令牌：触发刷新失败，从而走到“自动登录失败切手动”的分支。
+        expiresTime: new Date(Date.now() + 60_000).toISOString(), userId: 1, username: 'smoke', nickname: '冒烟账号'
+      })
+      const started = Date.now()
+      const gate = runLoginGate()
+      await new Promise(resolve => setTimeout(resolve, 300))
+      const autoState = await loginWindow!.webContents.executeJavaScript(`({ autoVisible: !document.querySelector('#auto-state').hidden, formHidden: document.querySelector('#form').hidden })`)
+      if (process.env.NEXUS_LOGIN_SCREENSHOT) {
+        const { mkdirSync, writeFileSync } = await import('node:fs')
+        mkdirSync(process.env.NEXUS_LOGIN_SCREENSHOT, { recursive: true })
+        writeFileSync(path.join(process.env.NEXUS_LOGIN_SCREENSHOT, 'auto-login.png'), (await loginWindow!.webContents.capturePage()).toPNG())
+      }
+      await new Promise(resolve => setTimeout(resolve, 2800))
+      const manualState = await loginWindow!.webContents.executeJavaScript(`({ autoVisible: !document.querySelector('#auto-state').hidden, formHidden: document.querySelector('#form').hidden, error: document.querySelector('#error').textContent })`)
+      const elapsed = Date.now() - started
+      log(`AUTO_LOGIN_SMOKE ${JSON.stringify({ autoState, manualState, elapsed })}`)
+      if (!autoState.autoVisible || !autoState.formHidden) throw new Error('有会话时应先显示自动登录中')
+      if (manualState.autoVisible || manualState.formHidden) throw new Error('自动登录失败后应切回手动登录表单')
+      if (elapsed < 2000) throw new Error('自动登录展示时间不足 2 秒')
+      pendingLoginResolve?.(false)
+      pendingLoginResolve = undefined
+      closeLoginWindow()
+      void gate
+    }
+    if (process.argv.includes('--smoke-profile-login')) {
+      sessions().clear()
+      await showProfileDialog()
+      await new Promise(resolve => setTimeout(resolve, 500))
+      const opened = Boolean(loginWindow)
+      log(`PROFILE_LOGIN_SMOKE ${JSON.stringify({ opened })}`)
+      if (!opened) throw new Error('未登录时点击账号入口应打开登录窗口')
+      closeLoginWindow()
+    }
+    if (process.argv.includes('--smoke-forced-login')) {
+      sessions().clear()
+      openLoginWindow('', true)
+      await new Promise(resolve => setTimeout(resolve, 700))
+      if (!loginWindow) throw new Error('强制登录窗口未创建')
+      const context = await loginWindow.webContents.executeJavaScript(`window.desktopLogin.context()`)
+      const state = { forced: context?.forced === true, stillOpen: Boolean(loginWindow), closable: loginWindow?.isClosable() }
+      if (process.env.NEXUS_LOGIN_SCREENSHOT) {
+        const { mkdirSync, writeFileSync } = await import('node:fs')
+        mkdirSync(process.env.NEXUS_LOGIN_SCREENSHOT, { recursive: true })
+        writeFileSync(path.join(process.env.NEXUS_LOGIN_SCREENSHOT, 'login-window.png'), (await loginWindow!.webContents.capturePage()).toPNG())
+      }
+      log(`FORCED_LOGIN_SMOKE ${JSON.stringify(state)}`)
+      if (!state.forced || !state.stillOpen || state.closable !== false) throw new Error('强制登录窗口行为不正确')
+      closeLoginWindow()
+    }
+    if (process.argv.includes('--smoke-logout')) {
+      await sessions().write({
+        accessToken: 'smoke-access', refreshToken: 'smoke-refresh',
+        expiresTime: new Date(Date.now() + 3600_000).toISOString(), userId: 1, username: 'smoke', nickname: '冒烟账号'
+      })
+      void updateWorkspaceProfile()
+      await new Promise(resolve => setTimeout(resolve, 400))
+      const profileLabel = await workspaceNavView!.webContents.executeJavaScript(`document.getElementById('profile-name').textContent`)
+      const navLayout = await workspaceNavView!.webContents.executeJavaScript(`(() => {
+        const profile = document.getElementById('profile')
+        const settings = document.querySelector('.settings-button')
+        const p = profile.getBoundingClientRect(); const s = settings.getBoundingClientRect()
+        return { gap: Math.round(s.left - p.right), region: getComputedStyle(profile).getPropertyValue('-webkit-app-region') || getComputedStyle(profile).getPropertyValue('app-region') }
+      })()`)
+      log(`NAV_LAYOUT_SMOKE ${JSON.stringify(navLayout)}`)
+      if (navLayout.gap < 2 || navLayout.gap > 20) throw new Error('账号入口未紧靠设置')
+      if (navLayout.region && navLayout.region !== 'no-drag') throw new Error('账号入口仍处于拖拽区域，无法点击')
+      if (process.env.NEXUS_NAV_SCREENSHOT) {
+        const { mkdirSync, writeFileSync } = await import('node:fs')
+        mkdirSync(process.env.NEXUS_NAV_SCREENSHOT, { recursive: true })
+        writeFileSync(path.join(process.env.NEXUS_NAV_SCREENSHOT, 'titlebar-profile.png'), (await workspaceNavView!.webContents.capturePage()).toPNG())
+      }
+      await logoutDesktop()
+      await new Promise(resolve => setTimeout(resolve, 1500))
+      const afterLogout = await workspaceNavView!.webContents.executeJavaScript(`document.getElementById('profile-name').textContent`)
+      const state = { profileLabel, afterLogout, sessionCleared: await sessions().read() === null, url: page().getURL() }
+      log(`LOGOUT_SMOKE ${JSON.stringify(state)}`)
+      if (profileLabel !== '冒烟账号' || afterLogout !== '未登录' || !state.sessionCleared) throw new Error('退出登录未清空状态')
+      loadSite()
+      await new Promise(resolve => setTimeout(resolve, 1200))
+      if (!loginWindow) throw new Error('退出后进入工作台应重新要求登录')
+      closeLoginWindow()
+      log('LOGOUT_SMOKE_OK')
+    }
+    if (process.argv.includes('--smoke-bubble')) {
+      await seedSmokeSession()
+      openTicketComposer()
+      await new Promise(resolve => setTimeout(resolve, 2500))
+      const composeWin = ticketComposeWindow
+      if (!composeWin) throw new Error('工单窗口未创建')
+      composeWin.minimize()
+      await new Promise(resolve => setTimeout(resolve, 1200))
+      const bubbleVisible = Boolean(ticketBubbleWindow && ticketBubbleWindow.isVisible())
+      const hiddenAfterMinimize = !composeWin.isVisible()
+      const size = composeWin.getBounds()
+      if (process.env.NEXUS_BUBBLE_SCREENSHOT && ticketBubbleWindow) {
+        try {
+          const { mkdirSync, writeFileSync } = await import('node:fs')
+          mkdirSync(process.env.NEXUS_BUBBLE_SCREENSHOT, { recursive: true })
+          writeFileSync(path.join(process.env.NEXUS_BUBBLE_SCREENSHOT, 'bubble.png'), (await ticketBubbleWindow.webContents.capturePage()).toPNG())
+        } catch (error) { log(`悬浮球截图失败: ${String(error)}`) }
+      }
+      restoreTicketComposer()
+      await new Promise(resolve => setTimeout(resolve, 600))
+      const state = { bubbleVisible, hiddenAfterMinimize, restored: composeWin.isVisible(), bubbleGone: !ticketBubbleWindow, size: { width: size.width, height: size.height } }
+      log(`BUBBLE_SMOKE ${JSON.stringify(state)}`)
+      if (!bubbleVisible || !hiddenAfterMinimize || !state.restored || !state.bubbleGone) throw new Error('悬浮球行为不正确')
+      if (size.width < 1200) throw new Error('工单窗口默认宽度未与 Web 对齐')
+      composeWin.close()
+    }
+    if (process.argv.includes('--smoke-notify-off')) {
+      const saved = preferences.desktopNotificationsEnabled
+      preferences.desktopNotificationsEnabled = false
+      const before = businessNotifications.size
+      const shown = notifyTicketCreated('SMOKE-NOTIFY')
+      const state = { shown, added: businessNotifications.size - before }
+      preferences.desktopNotificationsEnabled = saved
+      log(`NOTIFY_OFF_SMOKE ${JSON.stringify(state)}`)
+      if (shown || state.added !== 0) throw new Error('关闭桌面业务通知后仍创建了工单通知')
+    }
+    if (process.argv.includes('--smoke-ding-close')) {
+      // 复现“钉钉授权回调后所有窗口关闭”：打开真实登录窗 → 点钉钉 → 把授权窗导航到回调地址。
+      await new Promise(resolve => setTimeout(resolve, 800))
+      sessions().clear()
+      loginGateActive = true
+      openLoginWindow('', true)
+      await new Promise(resolve => setTimeout(resolve, 1200))
+      if (!loginWindow) throw new Error('登录窗口未创建')
+      await loginWindow.webContents.executeJavaScript("document.querySelector('#ding').click(), true")
+      await new Promise(resolve => setTimeout(resolve, 2500))
+      const authWin = BrowserWindow.getAllWindows().find(win => win !== loginWindow && win !== splashWindow && win !== mainWindow)
+      if (!authWin) throw new Error('钉钉授权窗口未创建')
+      log('钉钉授权复现：关闭授权窗口')
+      authWin.destroy()
+      await new Promise(resolve => setTimeout(resolve, 800))
+      const state = {
+        loginAlive: Boolean(loginWindow && !loginWindow.isDestroyed()),
+        authGone: authWin.isDestroyed(),
+        windows: BrowserWindow.getAllWindows().length
+      }
+      log(`DING_CLOSE_SMOKE ${JSON.stringify(state)}`)
+      if (!state.loginAlive || !state.authGone) throw new Error('授权窗口关闭后登录窗口不应消失')
+      closeLoginWindow()
+      loginGateActive = false
+    }
+    if (process.argv.includes('--smoke-relogin')) {
+      await sessions().write({
+        accessToken: 'smoke-access', refreshToken: 'smoke-refresh',
+        expiresTime: new Date(Date.now() + 3600_000).toISOString(), userId: 1, username: 'smoke', nickname: '冒烟账号'
+      })
+      await logoutDesktop()
+      await new Promise(resolve => setTimeout(resolve, 800))
+      await finishLogin({
+        accessToken: 'smoke-access', refreshToken: 'smoke-refresh',
+        expiresTime: new Date(Date.now() + 3600_000).toISOString(), userId: 1, username: 'smoke', nickname: '冒烟账号'
+      }, true)
+      await new Promise(resolve => setTimeout(resolve, 1500))
+      const state = {
+        mainVisible: Boolean(mainWindow && mainWindow.isVisible()),
+        loginClosed: !loginWindow,
+        seeded: Boolean(await sessions().read())
+      }
+      log(`RELOGIN_SMOKE ${JSON.stringify(state)}`)
+      // 冒烟用的是假令牌，资料接口会 401 并清理会话，这里只校验窗口流程。
+      if (!state.mainVisible || !state.loginClosed) throw new Error('退出后重新登录应恢复工作台')
+      const landing = page().getURL()
+      log(`RELOGIN_LANDING ${landing}`)
+      if (!landing.startsWith('desktop://home/')) throw new Error('重新登录后应回到工作导航首页')
+    }
+    if (process.argv.includes('--smoke-logout-flow')) {
+      await sessions().write({
+        accessToken: 'smoke-access', refreshToken: 'smoke-refresh',
+        expiresTime: new Date(Date.now() + 3600_000).toISOString(), userId: 1, username: 'smoke', nickname: '冒烟账号'
+      })
+      await logoutDesktop()
+      await new Promise(resolve => setTimeout(resolve, 800))
+      const state = {
+        sessionCleared: !(await sessions().read()),
+        mainHidden: Boolean(mainWindow && !mainWindow.isVisible()),
+        loginOpen: Boolean(loginWindow)
+      }
+      openTicketComposer()
+      await new Promise(resolve => setTimeout(resolve, 300))
+      const state2 = { ...state, composeBlocked: !ticketComposeWindow }
+      log(`LOGOUT_FLOW_SMOKE ${JSON.stringify(state2)}`)
+      if (!state2.sessionCleared || !state2.mainHidden || !state2.loginOpen || !state2.composeBlocked) {
+        throw new Error('退出登录后应回到登录界面且不能打开工单窗')
+      }
+      closeLoginWindow()
+    }
+    if (process.argv.includes('--smoke-continuous')) {
+      await seedSmokeSession()
+      await new Promise(resolve => setTimeout(resolve, 800))
+      openTicketComposer()
+      await new Promise(resolve => setTimeout(resolve, 2500))
+      const composeWin = ticketComposeWindow
+      const navView = ticketComposeNav
+      const pageView = ticketComposeView
+      if (!composeWin || !navView || !pageView) throw new Error('工单窗口组件未创建')
+      const initialChecked = await navView.webContents.executeJavaScript("document.getElementById('continuous').checked")
+      // 勾选状态下创建成功：应保持窗口、不收起，由页面自己重置流程。
+      await pageView.webContents.executeJavaScript("window.nexusTicket.send({ type: 'nuanyou:ticket-compose', event: 'created', ticketNo: 'SMOKE-0' })")
+      await new Promise(resolve => setTimeout(resolve, 700))
+      const stayedOpenWhenChecked = composeWin.isVisible() && !ticketBubbleWindow
+      await navView.webContents.executeJavaScript("document.getElementById('continuous').click()")
+      await new Promise(resolve => setTimeout(resolve, 200))
+      await pageView.webContents.executeJavaScript("window.nexusTicket.send({ type: 'nuanyou:ticket-compose', event: 'created', ticketNo: 'SMOKE-1' })")
+      await new Promise(resolve => setTimeout(resolve, 1500))
+      const state = {
+        initialChecked,
+        stayedOpenWhenChecked,
+        continuousOff: preferences.ticketComposeContinuous === false,
+        windowHidden: !composeWin.isVisible(),
+        bubbleVisible: Boolean(ticketBubbleWindow && ticketBubbleWindow.isVisible())
+      }
+      log(`CONTINUOUS_SMOKE ${JSON.stringify(state)}`)
+      if (!state.stayedOpenWhenChecked) throw new Error('勾选持续新建时，创建后不应收起为悬浮球')
+      if (!state.initialChecked || !state.continuousOff || !state.windowHidden || !state.bubbleVisible) {
+        throw new Error('未勾选持续新建时，创建后应收起为悬浮球')
+      }
+      preferences.ticketComposeContinuous = true
+      savePreferences()
+      restoreTicketComposer()
+      composeWin.close()
+    }
+    if (process.argv.includes('--smoke-compose-close')) {
+      await seedSmokeSession()
+      await new Promise(resolve => setTimeout(resolve, 800))
+      openTicketComposer()
+      await new Promise(resolve => setTimeout(resolve, 600))
+      const earlyVisible = Boolean(ticketComposeWindow?.isVisible())
+      await new Promise(resolve => setTimeout(resolve, 1900))
+      const composeView = ticketComposeView
+      if (!composeView) throw new Error('工单页面视图未创建')
+      const bridge = await composeView.webContents.executeJavaScript('typeof window.nexusTicket')
+      await composeView.webContents.executeJavaScript('window.nexusTicket.close(), true')
+      await new Promise(resolve => setTimeout(resolve, 800))
+      const state = { bridge, earlyVisible, closed: !ticketComposeWindow }
+      log(`COMPOSE_CLOSE_SMOKE ${JSON.stringify(state)}`)
+      if (bridge !== 'object' || !state.closed) throw new Error('工单取消/关闭未生效')
+      if (!earlyVisible) throw new Error('工单窗口创建后未立即显示')
+    }
+    if (process.argv.includes('--smoke-bubble-drag')) {
+      await seedSmokeSession()
+      await new Promise(resolve => setTimeout(resolve, 800))
+      openTicketComposer()
+      await new Promise(resolve => setTimeout(resolve, 2500))
+      const composeWin = ticketComposeWindow
+      if (!composeWin) throw new Error('工单窗口未创建')
+      composeWin.minimize()
+      await new Promise(resolve => setTimeout(resolve, 1000))
+      const bubble = ticketBubbleWindow
+      if (!bubble) throw new Error('悬浮球未创建')
+      moveTicketBubble(420, 320)
+      await new Promise(resolve => setTimeout(resolve, 200))
+      const settled = snapTicketBubble()
+      const bounds = bubble.getBounds()
+      const area = screen.getDisplayNearestPoint({ x: bounds.x + 8, y: bounds.y + 8 }).workArea
+      const nearEdge = bounds.x <= area.x + 14 || bounds.x + bounds.width >= area.x + area.width - 14
+        || bounds.y <= area.y + 14 || bounds.y + bounds.height >= area.y + area.height - 14
+      const saved = preferences.ticketBubblePosition
+      log(`BUBBLE_DRAG_SMOKE ${JSON.stringify({ settled, saved, bounds: { x: bounds.x, y: bounds.y }, nearEdge })}`)
+      if (!saved || !nearEdge || saved.x !== bounds.x || saved.y !== bounds.y) throw new Error('悬浮球拖动或贴边记忆不正确')
+      restoreTicketComposer()
+      composeWin.close()
+    }
+    if (process.argv.includes('--smoke-pin')) {
+      await seedSmokeSession()
+      openTicketComposer()
+      await new Promise(resolve => setTimeout(resolve, 2500))
+      const composeWin = ticketComposeWindow
+      const navView = ticketComposeNav
+      if (!composeWin || !navView) throw new Error('工单窗口或标题栏未创建')
+      const before = composeWin.isAlwaysOnTop()
+      const after = toggleTicketPin()
+      await new Promise(resolve => setTimeout(resolve, 250))
+      const toggled = composeWin.isAlwaysOnTop()
+      const navState = await navView.webContents.executeJavaScript(`({
+        pinned: document.getElementById('pin')?.dataset.pinned || '',
+        title: document.querySelector('.title')?.textContent || '',
+        height: document.querySelector('body')?.getBoundingClientRect().height || 0
+      })`)
+      toggleTicketPin()
+      if (process.env.NEXUS_PIN_SCREENSHOT) {
+        try {
+          composeWin.show()
+          await new Promise(resolve => setTimeout(resolve, 600))
+          const { mkdirSync, writeFileSync } = await import('node:fs')
+          mkdirSync(process.env.NEXUS_PIN_SCREENSHOT, { recursive: true })
+          writeFileSync(path.join(process.env.NEXUS_PIN_SCREENSHOT, 'ticket-nav.png'), (await navView.webContents.capturePage()).toPNG())
+        } catch (error) { log(`标题栏截图失败: ${String(error)}`) }
+      }
+      const state = { before, after, toggled, navState }
+      log(`PIN_SMOKE ${JSON.stringify(state)}`)
+      if (after === before || toggled !== after) throw new Error('置顶状态未切换')
+      if (!navState.title || navState.pinned !== (after ? '1' : '0')) throw new Error('标题栏置顶按钮状态不正确')
+      composeWin.close()
+    }
+    if (process.argv.includes('--smoke-ticket-compose')) {
+      await seedSmokeSession()
+      // 从首页“快捷功能”入口点击，验证入口、动作拦截与窗口创建整条链路。
+      const clicked = await page().executeJavaScript(`(() => {
+        const item = document.querySelector('.quick-item')
+        if (!item) return false
+        item.click()
+        return true
+      })()`)
+      if (!clicked) openTicketComposer()
+      await new Promise(resolve => setTimeout(resolve, 3000))
+      const compose = ticketComposeWindow
+      const composePage = ticketComposeView
+      if (!compose || !composePage) throw new Error('工单悬浮窗未创建')
+      // 等待“写入登录态 → 打开工单页”两次导航完成。
+      for (let attempt = 0; attempt < 40; attempt++) {
+        if (composePage.webContents.getURL().includes(config.ticketComposePath)) break
+        await new Promise(resolve => setTimeout(resolve, 250))
+      }
+      const state = await composePage.webContents.executeJavaScript(`({ protocol: location.protocol, pathname: location.pathname, bridge: typeof window.nexusTicket })`)
+      const probe = await composePage.webContents.executeJavaScript("(() => { try { localStorage.setItem('SMOKE_PROBE', '1'); return { url: location.href, token: localStorage.getItem('ACCESS_TOKEN'), tenant: localStorage.getItem('tenantId') } } catch (error) { return { error: String(error) } } })()")
+      log(`TICKET_COMPOSE_PROBE ${JSON.stringify(probe)}`)
+      const summary = { ...state, seeded: Boolean(probe?.token), alwaysOnTop: compose.isAlwaysOnTop(), visible: compose.isVisible() }
+      log(`TICKET_COMPOSE_SMOKE ${JSON.stringify(summary)}`)
+      if (state.protocol !== 'https:' || state.bridge !== 'object' || !summary.alwaysOnTop) throw new Error('工单悬浮窗配置不正确')
+      // 冒烟用的是假令牌，接口 401 会被 Web 清掉 ACCESS_TOKEN；用 tenantId 证明种子脚本已执行。
+      if (!probe?.tenant) throw new Error('工单悬浮窗未写入登录态')
+      compose.close()
+    }
     if (dingLogin) {
       const contents = page()
       const authorizedPage = new Promise<void>(resolve => {
@@ -1611,12 +2836,12 @@ async function start(): Promise<void> {
     const result = await page().executeJavaScript('({ title: document.title, url: location.href, node: typeof require, isolated: typeof process })')
     const validPage = dingLogin ? new URL(result.url).origin === 'https://login.dingtalk.com' : online ? isTrustedUrl(result.url, config) : result.url === 'desktop://home/' && result.title.includes('工作导航')
     if (dingLogin) result.url = new URL(result.url).origin + new URL(result.url).pathname
-    const invalidMenu = process.platform !== 'darwin' && (Menu.getApplicationMenu() !== null || mainWindow.isMenuBarVisible())
+    const invalidMenu = process.platform !== 'darwin' && (Menu.getApplicationMenu() !== null || smokeWindow.isMenuBarVisible())
     if (!validPage || result.node !== 'undefined' || result.isolated !== 'undefined' || invalidMenu) throw new Error(`Smoke failed: ${JSON.stringify(result)}`)
-    result.menuBarVisible = process.platform === 'darwin' ? false : mainWindow.isMenuBarVisible()
-    if (mainWindow.getTitle() !== BRAND.name || app.getName() !== BRAND.name || nativeImage.createFromPath(path.join(app.getAppPath(), BRAND.icon)).isEmpty()) throw new Error('Branding smoke failed')
+    result.menuBarVisible = process.platform === 'darwin' ? false : smokeWindow.isMenuBarVisible()
+    if (smokeWindow.getTitle() !== BRAND.name || app.getName() !== BRAND.name || nativeImage.createFromPath(windowIcon()).isEmpty()) throw new Error('Branding smoke failed')
     result.appName = app.getName()
-    result.windowTitle = mainWindow.getTitle()
+    result.windowTitle = smokeWindow.getTitle()
     clearTimeout(timeout)
     log(`SMOKE_OK ${JSON.stringify(result)}`)
     app.quit()
@@ -1643,18 +2868,26 @@ function recoverMain(): void {
     return
   }
   if (splashWindow && !splashWindow.isDestroyed()) { splashWindow.show(); return }
+  // macOS 从 Dock 重新打开：没有主窗口时重建，而不是退出。
+  if (process.platform === 'darwin') {
+    try { createMainWindow(); loadHome(); return } catch (error) { log(`重建主窗口失败: ${String(error)}`) }
+  }
   quitting = true
   app.quit()
   setTimeout(() => app.exit(0), 200)
 }
+process.on('unhandledRejection', reason => log(`未处理的异步异常: ${String(reason)}`))
+process.on('uncaughtException', error => log(`主进程异常: ${(error as Error)?.stack || String(error)}`))
 function startSingleInstance(attempt = 0): void {
   if (!app.requestSingleInstanceLock()) {
+    bootLog(`single-instance lock failed attempt=${attempt}`)
     if (attempt < 8) setTimeout(() => startSingleInstance(attempt + 1), 250)
-    else app.quit()
+    else { bootLog('single-instance lock gave up, quitting'); app.quit() }
     return
   }
   app.on('second-instance', recoverMain)
   app.on('before-quit', () => {
+    log('应用准备退出')
     quitting = true
     updateCenterWindow?.close()
     updateProgress?.close()
@@ -1666,7 +2899,27 @@ function startSingleInstance(attempt = 0): void {
     watchdog.unref()
   })
   app.on('will-quit', () => { closeSplash(); tray?.destroy(); tray = undefined })
-  app.on('window-all-closed', () => { if (!tray) app.quit() })
+  app.on('window-all-closed', () => {
+    if (quitting) return
+    // macOS 关掉窗口后保持应用存活，由 Dock 图标重新唤起。
+    if (process.platform === 'darwin') return
+    const windows = BrowserWindow.getAllWindows().length
+    log(`窗口全部关闭 tray=${Boolean(tray)} gate=${loginGateActive} ding=${dingAuthActive} windows=${windows}`)
+    if (tray || loginGateActive || dingAuthActive) {
+      // 登录/授权阶段窗口意外消失时兜底恢复登录窗口，而不是退出应用。
+      if (!tray && !mainWindow && !loginWindow) {
+        setTimeout(() => {
+          if (!mainWindow && !loginWindow) {
+            log('登录阶段窗口丢失，重新打开登录窗口')
+            openLoginWindow('网络连接中断，请重试', true)
+          }
+        }, 300)
+      }
+      return
+    }
+    app.quit()
+  })
+  app.on('render-process-gone', (_event, contents, details) => log(`渲染进程退出: ${details.reason} ${contents.getURL()}`))
   app.on('activate', recoverMain)
   void app.whenReady().then(start).catch(startupFailure)
 }

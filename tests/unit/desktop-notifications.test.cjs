@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { NotificationGate, safeRoute } = require('../../dist/main/desktop-notifications.js')
+const { NotificationGate, safeRoute } = require('../../dist/main/features/desktop-notifications.js')
 test('只接受当前账号明确开启桌面渠道的消息并按消息 ID 去重', () => {
   const gate = new NotificationGate()
   gate.setContext('1:7')

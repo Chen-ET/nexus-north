@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { decideUpdateNotice } = require('../../dist/main/update-notice-policy.js')
+const { decideUpdateNotice } = require('../../dist/main/updates/update-notice-policy.js')
 
 test('用户忽略过的同一版本不再主动提示', () => {
   assert.equal(decideUpdateNotice('0.2.64', '0.2.64', ''), 'ignore')

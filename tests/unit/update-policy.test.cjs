@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { canDownloadUpdate, downloadPage, downloadAfterConfirmation } = require('../../dist/main/update-policy.js')
+const { canDownloadUpdate, downloadPage, downloadAfterConfirmation } = require('../../dist/main/updates/update-policy.js')
 test('原生更新安装路径：Windows 启用，Mac 需当前应用和新版本都正式签名', () => {
   assert.equal(canDownloadUpdate('win32', false, false), true)
   assert.equal(canDownloadUpdate('darwin', false, true), false)

@@ -18,6 +18,9 @@ export async function smokeHome(win: BrowserWindow, contents: WebContents, scree
       inlineHandlers: document.querySelectorAll('[onclick]').length,
       noticeOpen: document.querySelector('#login-notice').open,
       slide: document.querySelector('#slide-count').textContent,
+      quickHref: document.querySelector('.quick-item')?.getAttribute('href') || '',
+      quickLabel: document.querySelector('.quick-item strong')?.textContent || '',
+      quickCount: document.querySelectorAll('.quick-item').length,
       preview: document.body.textContent.includes('设计预览')
     }
   })()`)
@@ -29,10 +32,13 @@ export async function smokeHome(win: BrowserWindow, contents: WebContents, scree
     assert.equal(state.href, 'desktop://action/workspace')
     assert.equal(state.webUpdateHref, 'desktop://action/web-update')
     assert.equal(state.moreExpanded, 'false')
-    assert.ok(state.iconWidth >= 86)
+    assert.ok(state.iconWidth >= 86, `图标尺寸 ${state.iconWidth}，容器 ${size.join('×')}`)
     assert.equal(state.overflow, false, `首页应适配 ${size.join('×')} 容器`)
     assert.equal(state.inlineHandlers, 0)
     assert.equal(state.preview, false)
+    assert.equal(state.quickCount, 1, '工作应用面板应包含一个快捷功能')
+    assert.equal(state.quickHref, 'desktop://action/ticket-compose')
+    assert.equal(state.quickLabel, '新建客服工单')
     if (process.platform === 'win32') assert.equal(state.headerHidden, true)
   }
   let health

@@ -1,0 +1,35 @@
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;font-size:13px;overflow:hidden}
+.dragbar{height:46px;display:flex;align-items:center;gap:9px;padding:0 14px 0 16px;border-bottom:1px solid #c3e5ee14;-webkit-app-region:drag}
+.brand-mark{width:22px;height:22px;border-radius:7px;display:grid;place-items:center;background:linear-gradient(145deg,#9be4dc,#4e9d95);color:#0d263a;font-size:12px;font-weight:700}
+.brand-name{font-size:11px;letter-spacing:.6px;color:#d8e9f3}
+.close{width:27px;height:27px;margin-left:auto;border:0;border-radius:6px;background:transparent;color:#a7bdcd;font-size:20px;line-height:1;cursor:pointer;-webkit-app-region:no-drag}
+.close:hover{background:#ff6b6b22;color:#fff}
+main{flex:1;display:flex;flex-direction:column;justify-content:center;padding:8px 26px 18px}
+h1{margin:0;font-size:21px;font-weight:600;letter-spacing:.5px}
+.subtitle{margin:7px 0 20px;font-size:11px;line-height:1.6;color:#9eb8ca}
+form{display:flex;flex-direction:column;gap:13px}
+label{display:flex;flex-direction:column;gap:6px;font-size:10px;color:#8faabc;letter-spacing:.4px}
+input{height:38px;padding:0 12px;border:1px solid #aad7e229;border-radius:9px;background:#0b1f301f;color:#edf6ff;font-size:13px;outline:none;transition:border-color .2s,background .2s}
+input:focus{border-color:#7fd4c9aa;background:#0b1f3033}
+input::placeholder{color:#6f8ba0}
+.error{margin:0;padding:8px 10px;border:1px solid #ff8f8f33;border-radius:8px;background:#ff6b6b14;color:#ffb4b4;font-size:11px;line-height:1.5}
+.primary{height:40px;margin-top:4px;border:0;border-radius:10px;background:linear-gradient(145deg,#8fe3d9,#4e9d95);color:#08222f;font-size:13px;font-weight:600;letter-spacing:.4px;cursor:pointer;transition:filter .2s,opacity .2s}
+.primary:hover{filter:brightness(1.06)}
+.primary:disabled{opacity:.6;cursor:default}
+.hint{margin:16px 0 0;font-size:10px;color:#7d9bb0}
+footer{height:34px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;border-top:1px solid #c3e5ee14;font-size:9px;color:#7d9bb0}.auto-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;flex:1;padding:24px 0;color:#cfe3f0}
+.auto-state[hidden]{display:none}form[hidden]{display:none}#hint[hidden]{display:none}
+.auto-state p{margin:0;font-size:13px;letter-spacing:.4px}
+.auto-state small{font-size:10px;color:#8faabc}
+.spinner{width:26px;height:26px;border-radius:50%;border:2px solid #7fd4c933;border-top-color:#7fd4c9;animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}.ding{height:36px;margin-top:11px;border:1px solid #7fd4c955;border-radius:10px;background:#0b1f3022;color:#cfe9f2;font-size:12px;letter-spacing:.3px;cursor:pointer;transition:background .2s,border-color .2s}
+.ding:hover{background:#7fd4c914;border-color:#7fd4c988}
+.ding:disabled{opacity:.6;cursor:default}
+.ding-accounts{margin-top:12px;padding:11px 12px;border:1px solid #aad7e229;border-radius:10px;background:#0b1f3022}
+.ding-accounts[hidden]{display:none}
+.ding-accounts p{margin:0 0 9px;font-size:11px;color:#9eb8ca}
+#ding-list{display:flex;flex-direction:column;gap:7px}
+.ding-account{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:9px 11px;border:1px solid #aad7e229;border-radius:8px;background:#0b243336;color:#dceef7;font-size:12px;text-align:left;cursor:pointer;transition:background .2s,border-color .2s}
+.ding-account:hover{background:#7fd4c91a;border-color:#7fd4c966}
+.ding-account small{font-size:10px;color:#8faabc}

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="dark">
+  <title>图片预览</title>
+  <style>
+    *{box-sizing:border-box}
+    html,body{height:100%;margin:0}
+    body{display:grid;grid-template-rows:1fr auto;background:#0b1a2c;color:#cfe3f0;font:13px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+    #stage{display:grid;place-items:center;overflow:auto;padding:18px;cursor:zoom-out}
+    #image{max-width:100%;max-height:100%;object-fit:contain;border-radius:8px;box-shadow:0 12px 36px #0009;background:#0f2234}
+    #image.actual{max-width:none;max-height:none;cursor:zoom-in}
+    #error{margin:0;color:#ffb4b4;display:none}
+    footer{display:flex;justify-content:space-between;gap:12px;padding:10px 16px;border-top:1px solid #b5dce522;font-size:11px;color:#8faabc}
+    kbd{border:1px solid #3d5a70;border-radius:4px;padding:1px 5px;font:inherit;color:#cfe3f0}
+  </style>
+</head>
+<body>
+  <div id="stage" title="点击切换原始尺寸"><img id="image" alt="附件图片"><p id="error">图片加载失败，可右键尝试另存为或在浏览器中打开。</p></div>
+  <footer><span>附件图片预览 · 右键可另存为或复制</span><span><kbd>点击图片</kbd> 切换适应/原始尺寸 · <kbd>Esc</kbd> 关闭</span></footer>
+  <script>
+    const stage = document.getElementById('stage')
+    const image = document.getElementById('image')
+    const error = document.getElementById('error')
+    const source = new URLSearchParams(location.search).get('url') || ''
+    image.addEventListener('error', () => { image.hidden = true; error.style.display = 'block' })
+    image.addEventListener('load', () => { if (image.naturalWidth) error.style.display = 'none' })
+    image.addEventListener('click', () => image.classList.toggle('actual'))
+    stage.addEventListener('click', event => { if (event.target === stage) image.classList.toggle('actual') })
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') window.close() })
+    if (source) image.src = source
+    else { image.hidden = true; error.style.display = 'block' }
+  </script>
+</body>
+</html>

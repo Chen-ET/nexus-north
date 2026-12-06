@@ -87,3 +87,19 @@ document.addEventListener('keydown', event => {
 document.querySelector('#copyright-year').textContent = String(new Date().getFullYear())
 showSlide(0)
 updateAutoPlay()
+
+// 快捷功能点击后给出“正在打开”反馈，避免用户以为没反应而重复点击。
+for (const item of document.querySelectorAll('.quick-item')) {
+  item.addEventListener('click', () => {
+    if (item.classList.contains('is-loading')) return
+    item.classList.add('is-loading')
+    item.setAttribute('aria-busy', 'true')
+    const hint = item.querySelector('.quick-copy small')
+    if (hint) { hint.dataset.label = hint.textContent; hint.textContent = '正在打开…' }
+    window.setTimeout(() => {
+      item.classList.remove('is-loading')
+      item.removeAttribute('aria-busy')
+      if (hint?.dataset.label) hint.textContent = hint.dataset.label
+    }, 1500)
+  })
+}

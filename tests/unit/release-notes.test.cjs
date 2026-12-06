@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { parseReleaseNotes } = require('../../dist/main/release-notes.js')
+const { parseReleaseNotes } = require('../../dist/main/updates/release-notes.js')
 
 test('解析发布说明，保留换行并规范化 CRLF', () => {
   const parsed = parseReleaseNotes(JSON.stringify({ version: '0.2.68', notes: '## 更新\r\n\r\n- 修复右键菜单\r\n- 新增更新说明' }))

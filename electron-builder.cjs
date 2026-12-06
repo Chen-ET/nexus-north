@@ -9,7 +9,12 @@ module.exports = {
   electronLanguages: ['zh-CN', 'en-US'],
   directories: { output: 'release', buildResources: 'build' },
   files: ['dist/**/*', 'src/renderer/**/*', 'build/assets/app.png', 'build/assets/app.ico', 'build/assets/app.icns', 'build/assets/tray.png', 'build/assets/trayTemplate*.png', 'config/branding.json', 'config/update-source.json', 'package.json'],
-  extraResources: [{ from: 'config/desktop.json', to: 'desktop.json' }],
+  extraResources: [
+    { from: 'config/desktop.json', to: 'desktop.json' },
+    // 窗口图标必须是真实文件路径（asar 内的 png 在 Windows 任务栏会回退成 Electron 图标）。
+    { from: 'build/assets/app.png', to: 'app.png' },
+    { from: 'build/assets/app.ico', to: 'app.ico' }
+  ],
   publish: { provider: 'generic', url: updates.feedUrl },
   extraMetadata: { nexusMacSigned: process.env.NEXUS_MAC_SIGN === '1' },
   win: { target: ['nsis'], icon: brand.windowsIcon, artifactName: 'nexus-north-${version}-${arch}-setup.${ext}' },

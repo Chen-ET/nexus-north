@@ -82,7 +82,7 @@ async function open(options: AppDialogOptions, parent?: BrowserWindow): Promise<
     backgroundColor: '#0a1828', title: normalized.title,
     webPreferences: {
       nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
-      partition: 'persist:nexus-north', preload: path.join(__dirname, '..', 'preload', 'dialog.cjs')
+      partition: 'persist:nexus-north', preload: path.join(__dirname, '..', '..', 'preload', 'windows', 'dialog.cjs')
     }
   })
   window.setMenu(null)
