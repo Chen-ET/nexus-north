@@ -1,0 +1,7 @@
+.notes-card[hidden]{display:none}
+.notes-card{border:1px solid #aad7e22e;border-radius:12px;background:#b6dbe80d;padding:12px 15px;margin-bottom:14px;max-height:120px;display:flex;flex-direction:column}
+.notes-card header{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:6px}
+.notes-card header span{font-size:10px;letter-spacing:.5px;color:#9fd8d2;font-weight:600}
+.notes-card header em{font-style:normal;font-size:10px;color:#cfe9f4;letter-spacing:.3px}
+.notes-body{margin:0;overflow:auto;font-size:10px;line-height:1.65;color:#c6dbe8;white-space:pre-wrap;word-break:break-word}
+.notes-body.muted{color:#8faabc}

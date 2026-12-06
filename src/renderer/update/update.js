@@ -10,7 +10,12 @@ const pageLabel = document.querySelector('#page-label')
 const prevPage = document.querySelector('#prev-page')
 const nextPage = document.querySelector('#next-page')
 const PAGE_SIZE = 4
-let state = { probeId: '', currentVersion: '', mode: 'auto', selectedId: '', recommendedId: '', probes: [], page: 0, probing: false, received: 0, total: 0 }
+let state = { probeId: '', currentVersion: '', mode: 'auto', selectedId: '', recommendedId: '', probes: [], page: 0, probing: false, received: 0, total: 0, notes: null, notesReady: false }
+let bufferedNotes = null
+const notesCard = document.querySelector('#notes-card')
+const notesTitle = document.querySelector('#notes-title')
+const notesVersion = document.querySelector('#notes-version')
+const notesBody = document.querySelector('#notes-body')
 
 function compareVersion(left, right) {
   const a = String(left || '').split('.').map(value => Number.parseInt(value, 10) || 0)
@@ -33,6 +38,24 @@ function latencyClass(ms, ok, pending) {
   if (ms < 500) return ''
   if (ms < 1200) return 'medium'
   return 'slow'
+}
+
+function newestNewerVersion() {
+  const versions = state.probes.filter(isNewer).map(probe => probe.version).sort(compareVersion)
+  return versions.at(-1) || ''
+}
+
+/** 展示本次可升级版本的更新内容；说明只作为纯文本渲染，不执行远端 HTML。 */
+function renderNotes() {
+  const version = newestNewerVersion()
+  if (!version) { notesCard.hidden = true; return }
+  notesCard.hidden = false
+  notesVersion.textContent = version
+  const notes = state.notes && state.notes.version === version ? state.notes.notes : ''
+  notesTitle.textContent = '更新内容'
+  if (notes) { notesBody.textContent = notes; notesBody.classList.remove('muted'); return }
+  notesBody.classList.add('muted')
+  notesBody.textContent = state.notesReady ? '该版本未提供更新说明。' : '正在读取更新说明…'
 }
 
 function pageOf(id) {
@@ -177,6 +200,7 @@ function applyProbe(probe) {
   state.received = state.probes.filter(item => !item.pending).length
   updateRow(probe.id)
   updateHint()
+  renderNotes()
 }
 
 function finishProbe(result) {
@@ -185,8 +209,17 @@ function finishProbe(result) {
   state.recommendedId = newer[0]?.id || result.recommendedId || ''
   if (state.mode === 'auto' && state.recommendedId) state.selectedId = state.recommendedId
   refreshButton.disabled = false
+  state.notesReady = Boolean(state.notes)
   renderPage()
   updateHint()
+  renderNotes()
+  // 更新说明读取失败或超时也不能一直停在“正在读取”。
+  const probeId = state.probeId
+  setTimeout(() => {
+    if (state.probeId !== probeId || state.notesReady) return
+    state.notesReady = true
+    renderNotes()
+  }, 8000)
 }
 
 function startProbe(data) {
@@ -194,8 +227,9 @@ function startProbe(data) {
     probeId: data.probeId, currentVersion: data.currentVersion || '', mode: data.mode === 'manual' ? 'manual' : 'auto',
     selectedId: data.selectedId || '', recommendedId: '',
     probes: (data.sources || []).map(source => ({ ...source, pending: true, ok: false })),
-    page: 0, probing: true, received: 0, total: (data.sources || []).length
+    page: 0, probing: true, received: 0, total: (data.sources || []).length, notes: null, notesReady: false
   }
+  notesCard.hidden = true
   document.querySelector('#current-version').textContent = data.currentVersion || '—'
   document.querySelector('#platform').textContent = data.platform === 'darwin' ? 'macOS' : 'WINDOWS X64'
   renderPage()
@@ -203,6 +237,12 @@ function startProbe(data) {
   const pending = bufferedProbes.filter(item => item.probeId === state.probeId)
   bufferedProbes = []
   for (const item of pending) applyProbe(item.probe)
+  if (bufferedNotes?.probeId === state.probeId) {
+    state.notes = bufferedNotes.notes || null
+    state.notesReady = true
+    bufferedNotes = null
+    renderNotes()
+  }
   if (bufferedComplete?.probeId === state.probeId) {
     const completed = bufferedComplete
     bufferedComplete = null
@@ -248,6 +288,12 @@ document.querySelector('#close').addEventListener('click', () => { void api.clos
 api.onProbe(payload => {
   if (!state.probeId || payload.probeId !== state.probeId) bufferedProbes.push(payload)
   else applyProbe(payload.probe)
+})
+api.onNotes?.(payload => {
+  if (!state.probeId || payload.probeId !== state.probeId) { bufferedNotes = payload; return }
+  state.notes = payload.notes || null
+  state.notesReady = true
+  renderNotes()
 })
 api.onProbeComplete(payload => {
   if (!state.probeId || payload.probeId !== state.probeId) bufferedComplete = payload

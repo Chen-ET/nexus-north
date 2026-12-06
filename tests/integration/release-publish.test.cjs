@@ -39,7 +39,7 @@ function fixture(t, missing = false) {
     }
     assert.equal(url.hostname, 'api.github.com')
     if (options.method === 'PATCH') {
-      assert.equal(uploaded.size, 2)
+      assert.equal(uploaded.size, 3)
       assert.equal(deleted.length, 2)
       assert.equal(JSON.parse(options.body).draft, false)
       published = true
@@ -87,6 +87,9 @@ test('全部安装文件就绪后合并 Apple Silicon 元数据，再将草稿�
   assert.ok(mac.files.every(file => file.url.startsWith(`https://ghfast.top/https://github.com/${repository}/releases/download/v${version}/`)))
   assert.equal(state.uploaded.get('latest.yml').files.length, 1)
   assert.ok(state.uploaded.get('latest.yml').files[0].url.startsWith('https://ghfast.top/https://github.com/'))
+  const notes = state.uploaded.get('release-notes.json')
+  assert.equal(notes.version, version)
+  assert.match(notes.notes, new RegExp(`Nexus North ${version.replace(/\./g, '\\.')}`))
 })
 test('安装文件缺失时不公开半成品，也不上传更新描述', async t => {
   const state = fixture(t, true)

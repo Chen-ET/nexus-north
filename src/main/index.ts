@@ -1,4 +1,4 @@
-import { app, BrowserWindow, WebContentsView, screen, Menu, Tray, nativeImage, dialog, shell, session, net, Notification, protocol, ipcMain } from 'electron'
+import { app, BrowserWindow, WebContentsView, screen, Menu, Tray, nativeImage, dialog, shell, session, net, Notification, protocol, ipcMain, clipboard } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { confirmUpdateInstall } from './update-install'
 import { buildUpdateSources, fastestSource, parseUpdateVersion, type UpdateSourceDefinition, type UpdateSourceProbe } from './update-sources'
@@ -15,6 +15,8 @@ import { selectDmg, downloadDmg, verifyDmg, type DmgAsset } from './dmg-update'
 import { NotificationGate } from './desktop-notifications'
 import { isWorkspacePage, shouldPromptWebVersion } from './web-version'
 import { decideUpdateNotice } from './update-notice-policy'
+import { buildPageContextMenu, type ContextAction } from './context-menu'
+import { parseReleaseNotes, type ReleaseNotes } from './release-notes'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import { readFileSync } from 'node:fs'
@@ -465,12 +467,54 @@ function forceLightColorScheme(contents: Electron.WebContents): void {
     log(`业务页浅色主题设置失败: ${String(error)}`)
   }
 }
+function runContextAction(action: ContextAction, contents: Electron.WebContents, params: Electron.ContextMenuParams): void {
+  try {
+    switch (action) {
+      case 'open-image': if (isExternalUrl(params.srcURL)) void shell.openExternal(params.srcURL); break
+      // 复用下载器：会弹出保存对话框、显示进度并在完成后通知。
+      case 'save-image': if (params.srcURL) contents.downloadURL(params.srcURL); break
+      case 'copy-image': contents.copyImageAt(params.x, params.y); break
+      case 'copy-image-link': clipboard.writeText(params.srcURL); break
+      case 'open-link': if (isExternalUrl(params.linkURL)) void shell.openExternal(params.linkURL); break
+      case 'copy-link': clipboard.writeText(params.linkURL); break
+      case 'copy': contents.copy(); break
+      case 'cut': contents.cut(); break
+      case 'paste': contents.paste(); break
+      case 'select-all': contents.selectAll(); break
+      case 'reload': contents.reload(); break
+    }
+  } catch (error) { log(`右键菜单操作失败: ${String(error)}`) }
+}
+/**
+ * 业务页面右键菜单。主工作台、内嵌 iframe 和 window.open 子窗口都使用同一套，
+ * 因此“工作台里打开的页面”也能另存图片、复制图片或链接。
+ */
+function attachPageContextMenu(contents: Electron.WebContents): void {
+  contents.on('context-menu', (_event, params) => {
+    let url = ''
+    try { url = contents.getURL() } catch { return }
+    const allowed = url.startsWith('desktop://home/') || url === 'desktop://offline/' || isInternalNavigation(url, config)
+    if (!allowed) return
+    const items = buildPageContextMenu({
+      isEditable: params.isEditable,
+      selectionText: params.selectionText,
+      linkURL: params.linkURL,
+      mediaType: params.mediaType,
+      srcURL: params.srcURL
+    })
+    const template = items.map(item => item.separator
+      ? { type: 'separator' as const }
+      : { label: item.label, click: () => runContextAction(item.action!, contents, params) })
+    Menu.buildFromTemplate(template).popup({ window: BrowserWindow.fromWebContents(contents) ?? mainWindow })
+  })
+}
 function attachWindow(win: BrowserWindow): void {
   if (process.platform !== 'darwin') win.setMenu(null)
   win.setTitle(BRAND.name)
   if (process.platform !== 'darwin') win.setIcon(path.join(app.getAppPath(), BRAND.icon))
   if (process.platform === 'win32') win.setAppDetails({ appId: BRAND.appId, appIconPath: path.join(app.getAppPath(), BRAND.windowsIcon), relaunchDisplayName: BRAND.name })
   const contents = page(win)
+  attachPageContextMenu(contents)
   contents.on('did-finish-load', () => {
     if (isInternalNavigation(contents.getURL(), config)) forceLightColorScheme(contents)
   })
@@ -611,7 +655,53 @@ async function checkWebVersion(manual = false): Promise<void> {
       type: 'info', title: 'Web 已发布新版本', message: 'Web 已发布新版本', detail: `版本：${data.version}\n请先保存编辑内容、完成上传和生成任务，再刷新。`,
       buttons: ['稍后', '刷新页面'], defaultId: 0, cancelId: 0
     }, mainWindow)
-    if (result.response === 1) { lastVersion = data.version; page(focused()).reloadIgnoringCache() }
+    if (result.response === 1) {
+      const contents = pageView?.webContents
+      if (!contents || contents.isDestroyed()) {
+        await showAppDialog({ type: 'warning', title: 'Web 刷新失败', message: '没有可刷新的工作台页面', detail: '检测基线未更新，下次检查会再次提示。' }, mainWindow)
+        return
+      }
+      try {
+        await new Promise<void>((resolve, reject) => {
+          let settled = false
+          let timer: NodeJS.Timeout | undefined
+          const cleanup = (): void => {
+            contents.removeListener('did-finish-load', onFinish)
+            contents.removeListener('did-fail-load', onFail)
+            if (timer) clearTimeout(timer)
+          }
+          const fail = (error: Error): void => {
+            if (settled) return
+            settled = true
+            cleanup()
+            reject(error)
+          }
+          const onFinish = (): void => {
+            if (settled) return
+            settled = true
+            cleanup()
+            if (contents.getURL().startsWith('desktop://offline/')) reject(new Error('刷新后进入了离线页面'))
+            else resolve()
+          }
+          const onFail = (_event: Electron.Event, code: number, description: string, _url: string, isMainFrame: boolean): void => {
+            if (!isMainFrame || code === -3) return
+            fail(new Error(`${description || '页面加载失败'}（${code}）`))
+          }
+          contents.once('did-finish-load', onFinish)
+          contents.on('did-fail-load', onFail)
+          timer = setTimeout(() => fail(new Error('刷新超时，页面未在 20 秒内完成加载')), 20000)
+          contents.reloadIgnoringCache()
+        })
+        lastVersion = data.version
+        log(`Web 页面已刷新到 ${data.version}`)
+      } catch (error) {
+        log(`Web 页面刷新失败: ${String(error)}`)
+        await showAppDialog({
+          type: 'warning', title: 'Web 刷新失败', message: '没有完成页面刷新',
+          detail: `${String(error)}\n检测基线未更新，下次检查会再次提示。`
+        }, mainWindow)
+      }
+    }
   } catch (error) {
     log(`Web 版本检测失败: ${String(error)}`)
     if (manual) await showAppDialog({ type: 'warning', title: 'Web 版本检测', message: '无法检测 Web 更新', detail: String(error) }, mainWindow)
@@ -760,6 +850,27 @@ async function probeSource(source: UpdateSourceDefinition): Promise<UpdateSource
   } catch (error) {
     return { id: source.id, label: source.label, official: source.official, feed: source.feed, ok: false, latencyMs: Date.now() - started, error: String(error).slice(0, 120) }
   }
+}
+async function fetchReleaseNotes(feed: string): Promise<ReleaseNotes | null> {
+  try {
+    const url = new URL('release-notes.json', feed)
+    if (url.protocol !== 'https:') return null
+    const response = await net.fetch(url.href, { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(7000) })
+    if (!response.ok) return null
+    return parseReleaseNotes(await response.text())
+  } catch (error) {
+    log(`读取更新说明失败: ${String(error)}`)
+    return null
+  }
+}
+/** 依次尝试延迟最低的可用源；旧版本若没有 release-notes.json 会自动落到下一个源。 */
+async function probeReleaseNotes(probes: UpdateSourceProbe[]): Promise<ReleaseNotes | null> {
+  const candidates = probes.filter(probe => probe.ok).sort((left, right) => (left.latencyMs || 0) - (right.latencyMs || 0)).slice(0, 3)
+  for (const candidate of candidates) {
+    const notes = await fetchReleaseNotes(candidate.feed)
+    if (notes) return notes
+  }
+  return null
 }
 async function probeUpdateSources(force = false): Promise<UpdateSourceProbe[]> {
   return probeUpdateSourcesStreaming(undefined, force)
@@ -1054,6 +1165,7 @@ let probeSequence = 0
 function setupUpdateCenterIpc(): void {
   const fromCenter = (event: Electron.IpcMainInvokeEvent) => Boolean(updateCenterWindow && !updateCenterWindow.isDestroyed() && event.sender === updateCenterWindow.webContents)
   ipcMain.handle('update-center:probe', async event => {
+    // 更新说明与更新源同源：优先用延迟最低的可用源读取，失败再换下一个。
     if (!fromCenter(event)) return null
     const contents = event.sender
     const probeId = ++probeSequence
@@ -1061,8 +1173,10 @@ function setupUpdateCenterIpc(): void {
     const sources = updateSources()
     void probeUpdateSourcesStreaming(probe => {
       if (alive()) contents.send('update-center:probe-result', { probeId, probe })
-    }, true).then(probes => {
+    }, true).then(async probes => {
       if (alive()) contents.send('update-center:probe-complete', { probeId, recommendedId: fastestSource(probes)?.id || '' })
+      const notes = await probeReleaseNotes(probes)
+      if (alive()) contents.send('update-center:notes', { probeId, notes })
     }).catch(error => {
       log(`更新源探测失败: ${String(error)}`)
       if (alive()) contents.send('update-center:probe-complete', { probeId, recommendedId: '' })
@@ -1197,7 +1311,7 @@ function registerDesktopProtocol(): void {
       return new Response(readFileSync(path.join(rendererRoot, 'update-progress', file)), { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } })
     }
     if (local.hostname === 'update') {
-      const files: Record<string, string> = { '/': 'update.html', '/update.css': 'update.css', '/update.js': 'update.js' }
+      const files: Record<string, string> = { '/': 'update.html', '/update.css': 'update.css', '/update.js': 'update.js', '/notes.css': 'notes.css' }
       const file = files[local.pathname] || ''
       if (!file) return new Response('', { status: 404 })
       const contentType = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8'
@@ -1461,11 +1575,14 @@ async function start(): Promise<void> {
             officialLast: document.querySelector('.source-row:last-child .official')?.textContent === '官方',
             currentVersion: document.querySelector('#current-version').textContent,
             runEnabled: !document.querySelector('#run').disabled,
-            latencies: [...document.querySelectorAll('.latency')].map(node => node.textContent)
+            latencies: [...document.querySelectorAll('.latency')].map(node => node.textContent),
+            notesPresent: Boolean(document.querySelector('#notes-card')),
+            notesRadius: getComputedStyle(document.querySelector('#notes-card')).borderRadius
           }
         })()`)
         log(`UPDATE_CENTER_SMOKE ${JSON.stringify(snapshot)}`)
         if (snapshot.rows < 4 || !snapshot.officialLast) throw new Error('更新中心源列表不完整')
+        if (!snapshot.notesPresent || snapshot.notesRadius !== '12px') throw new Error('更新中心更新说明区域或样式未加载')
       }
     }
     if (dingLogin) {

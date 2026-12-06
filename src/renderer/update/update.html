@@ -7,6 +7,7 @@
   <meta name="color-scheme" content="dark">
   <title>客户端更新</title>
   <link rel="stylesheet" href="desktop://update/update.css">
+  <link rel="stylesheet" href="desktop://update/notes.css">
   <link rel="stylesheet" href="desktop://shared/glass-theme.css">
   <script src="desktop://update/update.js" defer></script>
 </head>
@@ -23,6 +24,11 @@
         <p>选择更新源，或让客户端自动选择当前延迟最低的可用站点。</p>
       </div>
       <div class="version"><small>当前版本</small><strong id="current-version">—</strong><span id="platform">—</span></div>
+    </section>
+
+    <section class="notes-card" id="notes-card" hidden>
+      <header><span id="notes-title">更新内容</span><em id="notes-version"></em></header>
+      <p class="notes-body" id="notes-body"></p>
     </section>
 
     <section class="source-card auto-card" id="auto-card">

@@ -7,6 +7,11 @@ contextBridge.exposeInMainWorld('updateCenter', Object.freeze({
     ipcRenderer.on('update-center:probe-result', listener)
     return () => ipcRenderer.removeListener('update-center:probe-result', listener)
   },
+  onNotes: (callback: (payload: unknown) => void) => {
+    const listener = (_event: unknown, payload: unknown) => callback(payload)
+    ipcRenderer.on('update-center:notes', listener)
+    return () => ipcRenderer.removeListener('update-center:notes', listener)
+  },
   onProbeComplete: (callback: (result: unknown) => void) => {
     const listener = (_event: unknown, result: unknown) => callback(result)
     ipcRenderer.on('update-center:probe-complete', listener)
