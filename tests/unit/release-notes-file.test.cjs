@@ -28,5 +28,8 @@ test('发布正文包含版本、下载链接与版本说明', () => {
   assert.match(body, /setup\.exe/)
   assert.match(body, /更新中心支持滚动/)
   assert.match(body, /mirror\.test/)
+  // 更新内容放在正文末尾，下载链接与说明在前。
+  assert.ok(body.indexOf('更新中心支持滚动') > body.indexOf('setup.exe'))
+  assert.ok(body.indexOf('更新中心支持滚动') > body.indexOf('mirror.test'))
   assert.doesNotMatch(body, /\n{3,}/)
 })

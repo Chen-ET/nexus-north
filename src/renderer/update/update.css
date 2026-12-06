@@ -7,3 +7,15 @@ main::-webkit-scrollbar-thumb{background:#88b5c455;border-radius:5px;border:2px 
 main::-webkit-scrollbar-thumb:hover{background:#9ccad966;background-clip:padding-box}
 .pager,.hint,.hero,.notes-card{flex-shrink:0}
 footer{position:sticky;bottom:-20px;z-index:3;margin-bottom:-20px;padding:12px 0 20px;background:linear-gradient(180deg,#0b1a2c00 0,#0b1a2c 38%,#0b1a2c 100%)}
+/* 内容区独立滚动，底部操作区固定在布局底部并保持背景连续（不再用不透明色块遮挡渐变） */
+body{display:flex;flex-direction:column}
+.titlebar{flex:0 0 auto}
+main{flex:1 1 auto;min-height:0;height:auto;padding-bottom:10px;overflow-y:auto;overflow-x:hidden}
+footer{position:static;flex:0 0 auto;margin:0;padding:10px 0 4px;background:transparent;border-top:0}
+footer button{flex:0 0 auto}
+/* 用固定行网格保证“标题栏 / 可滚动内容 / 底部操作区”三段不互相挤压 */
+html,body{height:100%;overflow:hidden}
+body{display:grid;grid-template-rows:46px minmax(0,1fr) auto}
+.titlebar{height:46px}
+main{height:auto;min-height:0;overflow-y:auto;overflow-x:hidden;padding:23px 24px 10px}
+footer{display:flex;align-items:center;gap:12px;flex:none;min-height:76px;padding:12px 24px 32px;background:transparent;border-top:0;margin:0}

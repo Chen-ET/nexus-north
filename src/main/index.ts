@@ -2631,6 +2631,10 @@ async function start(): Promise<void> {
           scrollable: main.scrollHeight > main.clientHeight,
           footerVisible: rect.bottom <= window.innerHeight + 1 && rect.top >= 0,
           footerBottom: Math.round(rect.bottom),
+          footerHeight: Math.round(rect.height),
+          bodyHeight: document.body.getBoundingClientRect().height,
+          mainHeight: Math.round(main.getBoundingClientRect().height),
+          buttonBottom: Math.round(document.querySelector('#run').getBoundingClientRect().bottom),
           viewport: window.innerHeight
         }
       })()`)
@@ -2639,6 +2643,7 @@ async function start(): Promise<void> {
       if (!layout.footerVisible) throw new Error('更新中心底部按钮不可见')
       if (process.env.NEXUS_UPDATE_SCREENSHOT) {
         try {
+          await new Promise(resolve => setTimeout(resolve, 400))
           const { mkdirSync, writeFileSync } = await import('node:fs')
           mkdirSync(process.env.NEXUS_UPDATE_SCREENSHOT, { recursive: true })
           writeFileSync(path.join(process.env.NEXUS_UPDATE_SCREENSHOT, 'update-center.png'), (await center.webContents.capturePage()).toPNG())
