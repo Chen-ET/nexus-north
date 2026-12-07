@@ -89,6 +89,23 @@ printf '{"version":"%s"}\n' "$VERSION" > dist/desktop-version.json
 
 版本文件先于入口 HTML 切换，客户端才只会看到一次明确的版本变化。
 
+### 当前 Web 仓库已内置
+
+`nuanyou-ui` 的 `build:prod` 末尾会自动执行 `scripts/write-desktop-version.cjs`，把版本文件写进 `dist-prod/`：
+
+```bash
+# 全量（默认）
+pnpm build:prod
+
+# 局部：只改了这些页面
+DESKTOP_UPDATE_SCOPE=pages \
+DESKTOP_UPDATE_ROUTES=/order/customer-service,/product/media \
+pnpm build:prod
+```
+
+- 版本号默认 `prod-<UTC 时间>-<git sha>`，可用 `DESKTOP_VERSION=` 覆盖；
+- 输出目录可用 `DESKTOP_VERSION_OUT=` 指定；
+- 部署时随 `dist-prod` 一起上传即可，nginx 现有配置已能正确返回（无需 SPA fallback、无需登录、`no-store`）。
 ## 4. 配置客户端
 
 编辑用户配置文件：
@@ -148,3 +165,61 @@ $response.Content
 - 临时关闭：删除客户端配置中的 `webVersionUrl`，重启客户端。
 - 服务端删除 `desktop-version.json` 只会让检测失败，不影响 Web 正常访问。
 - 该文件不是业务接口，不会被现有前端引用，因此部署或删除不会改变页面行为。
+## 8. 控制更新范围（0.3.5 起）
+
+版本文件除 `version` 外可声明更新范围，避免“只改了无关页面也弹刷新”：
+
+```json
+{
+  "version": "202612071130",
+  "scope": "pages",
+  "routes": ["/order/customer-service", "/product/media"]
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `scope: "shell"`（默认） | 入口、登录、布局、公共组件等变化，所有工作台页面都提示刷新 |
+| `scope: "pages"` | 只有部分页面变化；仅当当前页面命中 `routes` 前缀时才提示 |
+| `routes` | 受影响页面的路径前缀，最多 40 条；为空等同于全量 |
+
+客户端行为：
+
+- 当前页面不在 `routes` 内：只更新版本基线，**不弹窗**；用户继续使用当前页面不受影响；
+- 打开未打开过的页面：SPA 懒加载遇到旧 chunk 404 时，`chunkLoadRecovery` 会自动整页刷新并恢复到目标路由，因此**不需要保留旧资源**；
+- 当前页面命中 `routes`：照常提示“稍后 / 刷新页面”；
+- 手动检查时若与当前页面无关，会显示更新范围说明，不提供刷新按钮。
+
+### 自动判断更新范围（推荐）
+
+`build:prod` 末尾的脚本会读取 Vite 构建清单 `.vite/manifest.json`，与线上 `desktop-build-manifest.json` 对比每个源文件的产物哈希：
+
+| 变化位置 | 自动结果 |
+|---|---|
+| `src/layout`、登录、`src/router`、`src/components`、全局样式等公共壳 | `scope=shell`，全量提示 |
+| 只有 `src/views/**` 页面变化，且能映射到路由 | `scope=pages` + 自动推导的 `routes` |
+| 只有页面变化但映射不到路由 | 保守回退 `scope=shell` |
+| 与线上完全一致 | 沿用线上版本号，不提示 |
+
+首次启用自动模式时线上还没有清单，会按 `shell` 处理一次；之后每次构建都会带上 `desktop-build-manifest.json` 供下次对比。
+
+手动覆盖仍然可用：`DESKTOP_UPDATE_SCOPE`、`DESKTOP_UPDATE_ROUTES`；关闭自动判断用 `DESKTOP_AUTO_SCOPE=0`。
+### 生成版本文件
+
+```bash
+# 全量更新
+node scripts/write-web-version.cjs --out=<发布目录>/desktop-version.json
+
+# 局部更新：只有这些页面变化
+node scripts/write-web-version.cjs --scope=pages \
+  --routes=/order/customer-service,/product/media \
+  --out=<发布目录>/desktop-version.json
+```
+
+脚本会写入 `{ version, scope, routes }`，`version` 默认取当前 UTC 时间，可用 `--version=` 覆盖。
+
+### 判定建议
+
+- 改了 `src/layout`、登录、公共组件、全局样式、路由表：用 `shell`；
+- 只改了若干业务页面：用 `pages` 并列出这些页面的路由前缀；
+- 不确定时用 `shell`，多一次提示比漏提示安全。

@@ -13,7 +13,7 @@ import { enforceMacInstallLocation } from './platform/mac-install-location'
 import { canDownloadUpdate, downloadPage, downloadAfterConfirmation } from './updates/update-policy'
 import { selectDmg, downloadDmg, verifyDmg, type DmgAsset } from './updates/dmg-update'
 import { NotificationGate } from './features/desktop-notifications'
-import { isWorkspacePage, shouldPromptWebVersion } from './updates/web-version'
+import { isWorkspacePage, parseWebVersion, shouldPromptWebVersion } from './updates/web-version'
 import { decideUpdateNotice } from './updates/update-notice-policy'
 import { buildPageContextMenu, type ContextAction } from './features/context-menu'
 import { parseReleaseNotes, type ReleaseNotes } from './updates/release-notes'
@@ -827,12 +827,20 @@ async function logoutDesktop(): Promise<void> {
   if (current) {
     try { await logoutRequest(desktopApiConfig(), current.accessToken) } catch (error) { log(`退出登录接口失败: ${String(error)}`) }
   }
-  try { if (pageView) await page().executeJavaScript(CLEAR_WEB_SESSION_SCRIPT) } catch { /* 页面未加载时忽略 */ }
-  // 彻底清掉站点存储：只清 Cookie 时 localStorage 里的令牌会让 Web 直接回到工作台。
+  mainWindow?.hide()
+  // 只清认证相关的 localStorage 键，页面引导、主题等界面偏好保留。
+  try {
+    if (pageView) {
+      const currentUrl = new URL(page().getURL())
+      if (currentUrl.origin !== new URL(config.siteUrl).origin) await page().loadURL(new URL('/login', config.siteUrl).href)
+      await page().executeJavaScript(CLEAR_WEB_SESSION_SCRIPT)
+    }
+  } catch (error) { log(`清理 Web 登录态失败: ${String(error)}`) }
+  // Cookie/IndexedDB 等仍整体清理，但不再清空 localStorage。
   try {
     await session.fromPartition('persist:nexus-north').clearStorageData({
       origin: new URL(config.siteUrl).origin,
-      storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage', 'serviceworkers', 'filesystem', 'shadercache']
+      storages: ['cookies', 'indexdb', 'cachestorage', 'serviceworkers', 'filesystem', 'shadercache']
     })
   } catch (error) { log(`清理站点存储失败: ${String(error)}`) }
   // 退出后不保留工作台：关闭相关窗口，隐藏主窗口，回到登录界面。
@@ -842,6 +850,7 @@ async function logoutDesktop(): Promise<void> {
   updateCenterWindow?.close()
   stopBusinessHealth()
   resetNotificationContext(null)
+  // 不调用 loadHome：它会在加载完成后 showMain，把刚隐藏的主窗口又显示出来。
   mainWindow?.hide()
   openLoginWindow('', true)
   log('已退出登录')
@@ -1066,29 +1075,31 @@ async function checkWebVersion(manual = false): Promise<void> {
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     const text = await response.text()
     if (text.length > 16384) throw new Error('版本文件过大')
-    const data = JSON.parse(text) as { version?: unknown }
-    if (typeof data.version !== 'string' || !data.version.trim() || data.version.length > 200) throw new Error('版本文件必须包含有效 version 字符串')
-    const changed = Boolean(lastVersion && lastVersion !== data.version)
+    const info = parseWebVersion(text)
+    if (!info) throw new Error('版本文件格式不正确')
+    const changed = Boolean(lastVersion && lastVersion !== info.version)
     const inWorkspace = isWorkspaceActive()
-    if (!shouldPromptWebVersion(inWorkspace, changed)) {
-      // 首页、启动页、离线页没有可刷新的工作台页面：只更新基线，不弹窗。
-      lastVersion = data.version
-      if (changed) log(`Web 已更新到 ${data.version}，当前不在工作台，仅更新检测基线`)
+    let pathname = '/'
+    try { pathname = new URL(page().getURL()).pathname } catch { /* 保留默认值 */ }
+    const affected = shouldPromptWebVersion(inWorkspace, changed, { scope: info.scope, routes: info.routes, pathname })
+    if (!affected) {
+      // 不在工作台，或本次是局部更新且与当前页面无关：只更新基线，不弹窗。
+      lastVersion = info.version
+      if (changed) log(`Web 已更新到 ${info.version}（${info.scope}${info.routes.length ? ' ' + info.routes.join(',') : ''}），当前页面 ${pathname} 未受影响，仅更新基线`)
       if (manual) {
-        await showAppDialog(inWorkspace
-          ? { title: 'Web 版本检测', message: '未检测到 Web 版本变化。', detail: `当前检测基线：${lastVersion}` }
-          : {
-            title: 'Web 版本检测',
-            message: `Web 版本：${data.version}`,
-            detail: changed
-              ? '检测到版本已更新，但当前在首页或启动页，没有需要刷新的工作台页面；进入工作台时会直接加载最新版本。'
-              : '当前在首页或启动页，没有需要刷新的工作台页面；进入工作台时会加载最新版本。'
-          }, mainWindow)
+        const detail = !inWorkspace
+          ? (changed
+            ? '检测到版本已更新，但当前在首页或启动页，没有需要刷新的工作台页面；进入工作台时会直接加载最新版本。'
+            : '当前在首页或启动页，没有需要刷新的工作台页面；进入工作台时会加载最新版本。')
+          : (info.routes.length
+            ? `本次更新范围为 ${info.routes.join('、')}，与当前页面无关；已更新检测基线，下次打开相关页面会直接加载新版本。`
+            : '未检测到 Web 版本变化。')
+        await showAppDialog({ title: 'Web 版本检测', message: `Web 版本：${info.version}`, detail }, mainWindow)
       }
       return
     }
     const result = await showAppDialog({
-      type: 'info', title: 'Web 已发布新版本', message: 'Web 已发布新版本', detail: `版本：${data.version}\n请先保存编辑内容、完成上传和生成任务，再刷新。`,
+      type: 'info', title: 'Web 已发布新版本', message: 'Web 已发布新版本', detail: `版本：${info.version}\n请先保存编辑内容、完成上传和生成任务，再刷新。`,
       buttons: ['稍后', '刷新页面'], defaultId: 0, cancelId: 0
     }, mainWindow)
     if (result.response === 1) {
@@ -1128,8 +1139,8 @@ async function checkWebVersion(manual = false): Promise<void> {
           timer = setTimeout(() => fail(new Error('刷新超时，页面未在 20 秒内完成加载')), 20000)
           contents.reloadIgnoringCache()
         })
-        lastVersion = data.version
-        log(`Web 页面已刷新到 ${data.version}`)
+        lastVersion = info.version
+        log(`Web 页面已刷新到 ${info.version}`)
       } catch (error) {
         log(`Web 页面刷新失败: ${String(error)}`)
         await showAppDialog({
@@ -1794,6 +1805,10 @@ async function openTicketComposer(): Promise<void> {
   page.setBackgroundColor('#f5f7fb')
   win.contentView.addChildView(page)
   attachPageContextMenu(page.webContents)
+  // 防止把文件拖进窗口时页面被导航到 file:// 等地址。
+  page.webContents.on('will-navigate', (event, url) => {
+    try { if (new URL(url).origin !== new URL(config.siteUrl).origin) event.preventDefault() } catch { event.preventDefault() }
+  })
   page.webContents.setWindowOpenHandler(({ url }) => {
     if (isPreviewableMediaUrl(url)) { openMediaPreview(url); return { action: 'deny' } }
     void external(url).catch(error => log(error.message))
@@ -2730,6 +2745,9 @@ async function start(): Promise<void> {
         throw new Error('退出登录后应回到登录界面且不能打开工单窗')
       }
       closeLoginWindow()
+      // 冒烟结束前把页面复位到本地首页，供统一校验使用。
+      loadHome()
+      await new Promise(resolve => setTimeout(resolve, 600))
     }
     if (process.argv.includes('--smoke-continuous')) {
       await seedSmokeSession()

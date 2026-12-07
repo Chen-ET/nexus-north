@@ -171,7 +171,7 @@ artifacts/       本地冒烟临时产物（git 忽略，可随时删除）
 - 正式签名 Mac 保留原生更新安装路径，同样需要用户确认下载与安装。
 - 启动后及每四小时后台检查只提醒，不下载安装包。发现新版本会弹出“忽略此版本 / 稍后 / 去更新”提示，选择“去更新”进入更新中心，选择“忽略此版本”后该版本不再自动提醒（更高版本仍会提示）。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
-GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.91，Mac 包为未签名版本。包含桌面端登录（desktop-api）、标题栏账号信息与退出登录修复、客服工单连续录入悬浮窗、附件图片预览和网页右键菜单的 **v0.3.2** 已在本地构建出 Windows 安装包（`release/nexus-north-0.3.2-x64-setup.exe`）；发布到 GitHub Release 后即可自动更新，Mac 包需在 macOS 或 Actions 上构建。
+GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.91，Mac 包为未签名版本。包含桌面端登录（desktop-api）、标题栏账号信息与退出登录修复、客服工单连续录入悬浮窗、附件图片预览和网页右键菜单的 **v0.3.5** 已在本地构建出 Windows 安装包（`release/nexus-north-0.3.5-x64-setup.exe`）；发布到 GitHub Release 后即可自动更新，Mac 包需在 macOS 或 Actions 上构建。
 
 ## 验证与打包
 

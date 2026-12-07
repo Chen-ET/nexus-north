@@ -28,14 +28,14 @@ function buildReleaseBody({ version, links = [], macSigned = false, downloadMirr
   return [
     `## Nexus North ${version}`,
     '',
+    '### 更新内容',
+    '',
+    notes,
+    '',
     ...links.map(link => `- ${link}`),
     '',
     `${macLine} macOS 仅发布 Apple Silicon，Intel 构建已停止。`,
-    `${mirrorLine}客户端可点击“检查客户端更新”，更新不会强制重启未保存的工作。`.trim(),
-    '',
-    '### 更新内容',
-    '',
-    notes
+    `${mirrorLine}客户端可点击“检查客户端更新”，更新不会强制重启未保存的工作。`.trim()
   ].join('\n').replace(/\n{3,}/g, '\n\n')
 }
 
