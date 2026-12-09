@@ -21,6 +21,8 @@ import { isPreviewableMediaUrl } from './features/media-preview'
 import { buildDingAuthorizeUrl, extractDingAuthCode } from './auth/dingtalk-auth'
 import { formatExpiryTime } from './core/profile-format'
 import { buildTicketComposeUrl, parseTicketComposeEvent } from './features/ticket-compose'
+import { normalizeTicketKeyword, searchTickets } from './features/ticket-search'
+import { isWorkbenchRoute } from './features/workbench-routes'
 import {
   buildSeedScript, CLEAR_WEB_SESSION_SCRIPT, dingLoginRequest, dingSelectAccountRequest, loginRequest,
   logoutRequest, profileRequest, refreshRequest, SessionStore, shouldRefresh, type DesktopProfile, type DesktopSession
@@ -110,6 +112,7 @@ let updateProgress: UpdateProgressWindow | undefined
 let probeCache: { at: number; probes: UpdateSourceProbe[] } | undefined
 let updateNotice: Notification | undefined
 let webCheckBusy = false
+let webCheckStartedAt = 0
 let shellTimer: NodeJS.Timeout | undefined
 let logger: RotatingLogger | undefined
 let preferences: Preferences = {}
@@ -643,6 +646,8 @@ async function finishLogin(session: DesktopSession, forced: boolean): Promise<vo
   void refreshDesktopProfile(true)
   if (session.username) { preferences.loginUsername = session.username.slice(0, 30); savePreferences() }
   loginError = ''
+  webCheckBusy = false
+  webCheckStartedAt = 0
   log(`桌面端登录成功 userId=${session.userId}`)
   if (forced) {
     if (pendingLoginResolve) {
@@ -737,7 +742,7 @@ function setupLoginIpc(): void {
     closeLoginWindow()
   })
 }
-async function enterWorkspace(session: DesktopSession): Promise<void> {
+async function enterWorkspace(session: DesktopSession, route?: string): Promise<void> {
   if (!mainWindow) return
   void refreshDesktopProfile(true)
   void updateWorkspaceProfile()
@@ -757,7 +762,9 @@ async function enterWorkspace(session: DesktopSession): Promise<void> {
   } finally {
     seedingSession = false
   }
-  void page().loadURL(config.siteUrl).catch(error => log(`站点加载失败: ${error.message}`))
+  // 首页业务模块可带一个白名单内的路由；其他情况仍进入工作台首页。
+  const target = route && isWorkbenchRoute(route) ? new URL(route, config.siteUrl).href : config.siteUrl
+  void page().loadURL(target).catch(error => log(`站点加载失败: ${error.message}`))
   showMain()
 }
 /** 标题栏账号入口：显示头像与姓名，未登录时显示“未登录”。 */
@@ -820,6 +827,8 @@ async function showProfileDialog(): Promise<void> {
   if (result.response === 0) await logoutDesktop()
 }
 async function logoutDesktop(): Promise<void> {
+  webCheckBusy = false
+  webCheckStartedAt = 0
   const current = await sessions().read()
   sessions().clear()
   profileCache = undefined
@@ -855,12 +864,12 @@ async function logoutDesktop(): Promise<void> {
   openLoginWindow('', true)
   log('已退出登录')
 }
-function loadSite(): void {
+function loadSite(route?: string): void {
   if (!mainWindow) return
   void (async () => {
     const session = await ensureSession()
     if (!session) { openLoginWindow(); return }
-    await enterWorkspace(session)
+    await enterWorkspace(session, route)
   })()
 }
 async function external(url: string): Promise<void> {
@@ -981,9 +990,17 @@ function attachWindow(win: BrowserWindow): void {
       event.preventDefault()
       const current = contents.getURL()
       const isHome = current === 'desktop://home/' || current.startsWith('desktop://home/#')
-      if (url === 'desktop://action/workspace' && isHome) loadSite()
-      else if (url === 'desktop://action/ticket-compose' && isHome) openTicketComposer()
-      else if (url === 'desktop://action/web-update' && isHome) void checkWebVersion(true)
+      let action = ''
+      let route: string | undefined
+      try {
+        const target = new URL(url)
+        action = target.pathname.replace(/^\/+/, '')
+        const to = target.searchParams.get('to')
+        if (to && isWorkbenchRoute(to)) route = to
+      } catch { return }
+      if (action === 'workspace' && isHome) loadSite(route)
+      else if (action === 'ticket-compose' && isHome) openTicketComposer()
+      else if (action === 'web-update' && isHome) void checkWebVersion(true)
       else if (current === 'desktop://offline/') {
         if (url === 'desktop://action/retry') loadSite()
         else if (url === 'desktop://action/home') loadHome()
@@ -1068,8 +1085,10 @@ async function checkWebVersion(manual = false): Promise<void> {
     }, mainWindow)
     return
   }
-  if (webCheckBusy) return
+  // 弹窗被窗口隐藏打断时 finally 可能不执行，加超时自愈，避免后续点击一直没反应。
+  if (webCheckBusy && Date.now() - webCheckStartedAt < 60000) return
   webCheckBusy = true
+  webCheckStartedAt = Date.now()
   try {
     const response = await net.fetch(config.webVersionUrl, { cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000) })
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
@@ -1109,6 +1128,8 @@ async function checkWebVersion(manual = false): Promise<void> {
         return
       }
       try {
+        // 记录刷新前的地址：Web 刷新后若被路由/会话碰回首页，尽量恢复到原页面。
+        const refreshTarget = contents.getURL()
         await new Promise<void>((resolve, reject) => {
           let settled = false
           let timer: NodeJS.Timeout | undefined
@@ -1139,6 +1160,18 @@ async function checkWebVersion(manual = false): Promise<void> {
           timer = setTimeout(() => fail(new Error('刷新超时，页面未在 20 秒内完成加载')), 20000)
           contents.reloadIgnoringCache()
         })
+        try {
+          const target = new URL(refreshTarget)
+          const landed = new URL(contents.getURL())
+          const isLogin = landed.pathname.replace(/\/+$/, '').endsWith('/login')
+          const isHome = landed.pathname === '/' || landed.pathname === '/index'
+          if (!isLogin && isHome && target.origin === landed.origin && target.pathname !== landed.pathname) {
+            log(`Web 刷新后落到 ${landed.pathname}，恢复原页面 ${target.pathname}`)
+            await contents.loadURL(refreshTarget)
+          }
+        } catch (error) {
+          log(`恢复刷新前页面失败: ${String(error)}`)
+        }
         lastVersion = info.version
         log(`Web 页面已刷新到 ${info.version}`)
       } catch (error) {
@@ -1152,7 +1185,7 @@ async function checkWebVersion(manual = false): Promise<void> {
   } catch (error) {
     log(`Web 版本检测失败: ${String(error)}`)
     if (manual) await showAppDialog({ type: 'warning', title: 'Web 版本检测', message: '无法检测 Web 更新', detail: String(error) }, mainWindow)
-  } finally { webCheckBusy = false }
+  } finally { webCheckBusy = false; webCheckStartedAt = 0 }
 }
 async function openDownloadedDmg(confirm = true): Promise<void> {
   if (!dmgReady || quitting || dmgPromptBusy) return
@@ -1934,6 +1967,37 @@ function setupTicketComposeIpc(): void {
   ipcMain.on('ticket-compose:close', event => { if (fromCompose(event)) ticketComposeWindow?.close() })
   ipcMain.on('ticket-compose:minimize', event => { if (fromCompose(event)) ticketComposeWindow?.minimize() })
 }
+/**
+ * 首页“工单检索”只接受本地首页主框架的请求，并用当前桌面会话直接查工单分页接口。
+ * 订单号/运单号是业务数据，日志里只记录长度。
+ */
+function setupTicketSearchIpc(): void {
+  ipcMain.handle('ticket-search:query', async (event, raw: unknown) => {
+    if (!pageView || pageView.webContents.isDestroyed() || event.sender !== pageView.webContents) {
+      return { ok: false, code: 'INVALID', message: '当前页面不支持工单检索' }
+    }
+    try {
+      const frame = event.senderFrame
+      if (!frame || frame !== pageView.webContents.mainFrame) return { ok: false, code: 'INVALID', message: '当前页面不支持工单检索' }
+      const url = new URL(frame.url)
+      if (url.protocol !== 'desktop:' || url.hostname !== 'home') return { ok: false, code: 'INVALID', message: '当前页面不支持工单检索' }
+    } catch {
+      return { ok: false, code: 'INVALID', message: '当前页面不支持工单检索' }
+    }
+    const keyword = normalizeTicketKeyword(raw)
+    if (!keyword) return { ok: false, code: 'INVALID', message: '请输入订单号或运单号' }
+    const session = await ensureSession()
+    if (!session) return { ok: false, code: 'UNAUTHENTICATED', message: '登录状态已失效，请重新登录后再检索' }
+    log(`工单检索 keywordLength=${keyword.length}`)
+    return searchTickets({
+      apiBaseUrl: new URL(config.webApiPath, config.siteUrl).href,
+      keyword,
+      accessToken: session.accessToken,
+      tenantId: config.tenantId,
+      fetchImpl: (url, init) => net.fetch(url, init)
+    })
+  })
+}
 async function openUpdateCenter(): Promise<void> {
   if (!mainWindow) return
   if (!updateCenterWindow || updateCenterWindow.isDestroyed()) {
@@ -2250,6 +2314,7 @@ async function start(): Promise<void> {
   setupNotificationBridge()
   setupUpdateCenterIpc()
   setupTicketComposeIpc()
+  setupTicketSearchIpc()
   setupLoginIpc()
   if (!smoke) await completeStartup(presentStartup())
   // 启动动画结束即关闭启动页：它始终置顶，若留到进入首页才关，会盖住登录窗口并拦截点击。

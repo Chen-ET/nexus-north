@@ -14,6 +14,15 @@ test('临近过期才刷新，时间无法解析时按已过期处理', () => {
   assert.equal(shouldRefresh('not-a-date', now), true)
 })
 
+test('服务端 LocalDateTime 毫秒时间戳也能正确判断刷新，不再每次请求都刷新', () => {
+  const now = Date.parse('2026-12-07T09:00:00')
+  const later = now + 3 * 60 * 60 * 1000
+  assert.equal(shouldRefresh(later, now), false)
+  assert.equal(shouldRefresh(String(later), now), false)
+  assert.equal(shouldRefresh(now + 5 * 60 * 1000, now), true)
+  assert.equal(shouldRefresh(String(now + 5 * 60 * 1000), now), true)
+})
+
 test('注入脚本按 Web 缓存格式写入令牌、刷新令牌和租户', () => {
   const script = buildSeedScript(session, '1')
   assert.match(script, /localStorage\.setItem\('ACCESS_TOKEN'/)

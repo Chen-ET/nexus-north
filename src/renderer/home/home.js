@@ -1,5 +1,4 @@
 if (navigator.userAgent.includes('Windows')) document.body.classList.add('windows-shell')
-requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add('page-ready')))
 
 const carousel = document.querySelector('.carousel')
 const slides = [...document.querySelectorAll('.slide')]
@@ -63,33 +62,12 @@ document.querySelector('[data-shortcut]').addEventListener('click', () => {
   clearTimeout(toastTimer)
   toastTimer = setTimeout(() => toast.classList.remove('show'), 4500)
 })
-const tile = document.querySelector('.function-tile')
-const tileMore = tile.querySelector('.tile-more')
-const tileMenu = tile.querySelector('.tile-menu')
-function closeTileMenu(restoreFocus = false) {
-  if (tileMenu.hidden) return
-  tileMenu.hidden = true
-  tileMore.setAttribute('aria-expanded', 'false')
-  if (restoreFocus) tileMore.focus({ preventScroll: true })
-}
-tileMore.addEventListener('click', event => {
-  event.stopPropagation()
-  const open = tileMenu.hidden
-  tileMenu.hidden = !open
-  tileMore.setAttribute('aria-expanded', String(open))
-  if (open) tileMenu.querySelector('a').focus({ preventScroll: true })
-})
-tileMenu.addEventListener('click', () => closeTileMenu())
-document.addEventListener('click', event => { if (!tile.contains(event.target)) closeTileMenu() })
-document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !tileMenu.hidden) { event.preventDefault(); closeTileMenu(true) }
-})
 document.querySelector('#copyright-year').textContent = String(new Date().getFullYear())
 showSlide(0)
 updateAutoPlay()
 
 // 快捷功能点击后给出“正在打开”反馈，避免用户以为没反应而重复点击。
-for (const item of document.querySelectorAll('.quick-item')) {
+for (const item of document.querySelectorAll('a.quick-item[href]')) {
   item.addEventListener('click', () => {
     if (item.classList.contains('is-loading')) return
     item.classList.add('is-loading')
@@ -103,3 +81,136 @@ for (const item of document.querySelectorAll('.quick-item')) {
     }, 1500)
   })
 }
+
+/* 工单检索：输入订单号或运单号，显示已经提过的工单问题与时间。 */
+const searchToggle = document.querySelector('#ticket-search-toggle')
+const searchPanel = document.querySelector('#ticket-search')
+const searchClose = document.querySelector('#ticket-search-close')
+const searchForm = document.querySelector('#ticket-search-form')
+const searchInput = document.querySelector('#ticket-search-input')
+const searchSubmit = document.querySelector('#ticket-search-submit')
+const searchStatus = document.querySelector('#ticket-search-status')
+const searchResults = document.querySelector('#ticket-search-results')
+const homeBridge = window.nexusHome
+let searchPending = false
+
+function setSearchStatus(text, tone = '') {
+  searchStatus.textContent = text
+  searchStatus.className = `ticket-search-status${tone ? ` is-${tone}` : ''}`
+}
+
+function setSearchExpanded(expanded) {
+  searchPanel.hidden = !expanded
+  searchToggle.setAttribute('aria-expanded', String(expanded))
+  if (!expanded) return
+  searchInput.focus({ preventScroll: true })
+  requestAnimationFrame(() => {
+    searchPanel.scrollIntoView({ block: 'nearest', behavior: reduceMotion.matches ? 'instant' : 'smooth' })
+    searchInput.focus({ preventScroll: true })
+  })
+}
+
+function renderTicketResults(items, truncated) {
+  searchResults.replaceChildren()
+  const fragment = document.createDocumentFragment()
+  for (const item of items) {
+    const row = document.createElement('li')
+    row.className = 'ticket-result'
+    const line = document.createElement('div')
+    line.className = 'ticket-result-line'
+    const number = document.createElement('span')
+    number.className = 'ticket-result-no'
+    number.textContent = item.ticketNo || `工单 #${item.id || '—'}`
+    const status = document.createElement('span')
+    status.className = `ticket-status is-${item.statusTone || 'unknown'}`
+    status.textContent = item.statusLabel || '状态未知'
+    line.append(number, status)
+    if (item.createTime) {
+      const time = document.createElement('time')
+      time.className = 'ticket-result-time'
+      time.dateTime = item.createTime
+      time.textContent = item.createTime
+      line.append(time)
+    }
+    const title = document.createElement('strong')
+    title.textContent = item.title || '未填写工单问题'
+    row.append(line, title)
+    if (item.description) {
+      const description = document.createElement('p')
+      description.textContent = item.description
+      row.append(description)
+    }
+    fragment.append(row)
+  }
+  searchResults.append(fragment)
+  if (truncated) {
+    const more = document.createElement('li')
+    more.className = 'ticket-result-more'
+    more.textContent = '结果较多，仅显示最近 8 条；可补充完整单号后再检索。'
+    searchResults.append(more)
+  }
+}
+
+async function runTicketSearch() {
+  if (searchPending) return
+  const keyword = searchInput.value.trim()
+  if (!keyword) {
+    setSearchStatus('请输入订单号或运单号后再检索', 'error')
+    searchInput.focus({ preventScroll: true })
+    return
+  }
+  if (!homeBridge || typeof homeBridge.searchTickets !== 'function') {
+    setSearchStatus('当前环境不支持工单检索，请进入工作台后使用。', 'error')
+    return
+  }
+  searchPending = true
+  searchSubmit.disabled = true
+  searchSubmit.textContent = '检索中…'
+  searchResults.replaceChildren()
+  setSearchStatus(`正在检索「${keyword}」…`)
+  try {
+    const result = await homeBridge.searchTickets(keyword)
+    if (!result || result.ok !== true) {
+      setSearchStatus(result?.message || '检索失败，请稍后重试', 'error')
+      return
+    }
+    const items = Array.isArray(result.items) ? result.items : []
+    const truncated = Boolean(result.truncated)
+    if (!items.length) {
+      setSearchStatus(`没有找到与「${keyword}」相关的工单，可直接新建客服工单登记。`, 'empty')
+      return
+    }
+    const latest = items.find(item => item.createTime)?.createTime
+    const extra = `${result.partial ? ' · 部分结果' : ''}${truncated ? ' · 仅显示最近记录' : ''}`
+    setSearchStatus(`找到 ${items.length} 个相关工单${latest ? `，最近一次 ${latest}` : ''}${extra}`)
+    renderTicketResults(items, truncated)
+  } catch {
+    setSearchStatus('检索失败，请检查网络后重试', 'error')
+  } finally {
+    searchPending = false
+    searchSubmit.disabled = false
+    searchSubmit.textContent = '检索'
+  }
+}
+
+searchToggle.addEventListener('click', () => setSearchExpanded(searchPanel.hidden))
+searchClose.addEventListener('click', () => {
+  setSearchExpanded(false)
+  searchToggle.focus({ preventScroll: true })
+})
+searchForm.addEventListener('submit', event => {
+  event.preventDefault()
+  void runTicketSearch()
+})
+searchInput.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return
+  event.preventDefault()
+  setSearchExpanded(false)
+  searchToggle.focus({ preventScroll: true })
+})
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !searchPanel.hidden && event.target !== searchInput) {
+    setSearchExpanded(false)
+    searchToggle.focus({ preventScroll: true })
+  }
+})

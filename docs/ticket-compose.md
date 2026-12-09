@@ -4,7 +4,7 @@
 
 ## 打开方式
 
-- 公司首页“工作应用”面板中、综合工作台磁贴下方的 **快捷功能 → 新建客服工单**；
+- 公司首页“工作应用”面板中综合工作台卡片下方的 **快捷功能 → 客服相关 → 新建客服工单**；
 - 窗口置顶、可移动缩放，位置与尺寸保存在用户偏好 `ticketComposeWindow` 中；
 - 与主工作台共用同一个持久化会话，登录态一致；未登录时会显示登录页，登录后回到工单页。
 
@@ -13,8 +13,10 @@
 客户端加载：
 
 ```text
-{站点}/order/customer-service/tickets?embed=create-ticket
+{站点}/desktop/ticket-compose?embed=create-ticket
 ```
+
+`/desktop/ticket-compose` 是 Web 的静态路由，直接打开不会 404；也可用 `desktop.json` 的 `ticketComposePath` 指向工单列表路由。
 
 Web 侧按 `embed=create-ticket` 进入“连续录入模式”：
 

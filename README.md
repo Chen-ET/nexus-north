@@ -29,7 +29,7 @@ src/
     index.ts     主进程入口：窗口、菜单、托盘、IPC 编排
     core/        配置、偏好、日志、品牌、连接、对话框、格式化
     auth/        桌面登录与钉钉授权
-    features/    工单悬浮窗、媒体预览、右键菜单、通知闸门
+    features/    工单悬浮窗、工单检索、业务模块路由、媒体预览、右键菜单、通知闸门
     updates/     更新检查、下载、进度、DMG、镜像、Web 版本
     platform/    平台差异（macOS 安装位置）
     smoke/       冒烟用例
@@ -113,13 +113,20 @@ artifacts/       本地冒烟临时产物（git 忽略，可随时删除）
 
 登录接口为 `{站点}/desktop-api/system/auth/login`，请求带 `tenant-id` 头（默认 `1`，可在 `desktop.json` 配置 `tenantId`）。后台开启登录验证码时该接口需要验证码，当前客户端登录窗口尚未接入，开启验证码前需先补验证码或关闭验证码。详见 [桌面端登录与退出](docs/desktop-login.md)。
 
-## 客服工单连续录入悬浮窗
+## 综合工作台与客服快捷功能
 
-公司首页“工作应用”面板的综合工作台磁贴下方新增“快捷功能”列表，点击其中的“新建客服工单”会打开置顶小窗，加载 `{站点}/order/customer-service/tickets?embed=create-ticket`。Web 在该模式下只显示新建弹窗：提交成功后回到第一步并清空表单，窗口保持打开，适合连续登记；取消或关闭弹窗则收起悬浮窗。工单创建成功后客户端会发一条桌面通知，提示可以继续录入。
+公司首页左侧“工作应用”面板整体用于综合工作台：顶部是工作台身份与业务可用性，下面依次是 **业务模块** 和 **快捷功能**。
 
-位置与尺寸保存在 `preferences.json` 的 `ticketComposeWindow`；与主工作台共用登录会话，未登录时显示登录页。页面通过 `window.nexusTicket` 桥接发送 `ready/created/closed`，普通浏览器没有该对象时退回 `postMessage` 或 `window.close()`，Web 原有行为不变。
+- **业务模块**：客服工单、全部订单、退款管理、理赔记录，点击后带着对应路由进入线上工作台（`/order/serviceReg/customer-service/tickets`、`/order/allorders`、`/order/refund`、`/order/claims`）。客户端只放行这四个白名单路由，其他地址回落到工作台首页。
+- **快捷功能 · 客服相关**：
+  - **新建客服工单**：打开置顶小窗，默认加载 `{站点}/desktop/ticket-compose?embed=create-ticket`（可用 `ticketComposePath` 覆盖）。Web 在该模式下只显示新建弹窗：提交成功后回到第一步并清空表单，窗口保持打开，适合连续登记；取消或关闭弹窗则收起悬浮窗。工单创建成功后客户端会发一条桌面通知，提示可以继续录入。
+  - **工单检索**：输入订单号或运单号，直接显示已经提过的工单问题、工单时间与状态，方便客服先确认是否重复登记。详见 [工单检索](docs/ticket-search.md)。
 
-该功能需要 **Web 与客户端成对发布**；只更新一侧时，普通工单页不受影响，悬浮窗可能停留在普通页面。详见 [客服工单连续录入悬浮窗](docs/ticket-compose.md)。
+工单小窗的位置与尺寸保存在 `preferences.json` 的 `ticketComposeWindow`；与主工作台共用登录会话，未登录时显示登录页。页面通过 `window.nexusTicket` 桥接发送 `ready/created/closed`，普通浏览器没有该对象时退回 `postMessage` 或 `window.close()`，Web 原有行为不变。
+
+连续录入需要 **Web 与客户端成对发布**；只更新一侧时，普通工单页不受影响，悬浮窗可能停留在普通页面。详见 [客服工单连续录入悬浮窗](docs/ticket-compose.md)。
+
+工单检索由客户端主进程用桌面登录令牌直接调用线上接口，不依赖本地页面持有 Web 令牌。接口前缀生产默认 `/prod-api`，本机 HTTP 联调默认 `/admin-api`，也可在 `desktop.json` 用 `webApiPath` 显式覆盖。账号需要具备 `customer-service:ticket:query` 权限；未登录、无权限或接口不可用时，检索面板会给出对应提示，不影响新建工单。
 
 ## 已有桌面行为
 
@@ -171,7 +178,7 @@ artifacts/       本地冒烟临时产物（git 忽略，可随时删除）
 - 正式签名 Mac 保留原生更新安装路径，同样需要用户确认下载与安装。
 - 启动后及每四小时后台检查只提醒，不下载安装包。发现新版本会弹出“忽略此版本 / 稍后 / 去更新”提示，选择“去更新”进入更新中心，选择“忽略此版本”后该版本不再自动提醒（更高版本仍会提示）。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
-GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.91，Mac 包为未签名版本。包含桌面端登录（desktop-api）、标题栏账号信息与退出登录修复、客服工单连续录入悬浮窗、附件图片预览和网页右键菜单的 **v0.3.5** 已在本地构建出 Windows 安装包（`release/nexus-north-0.3.5-x64-setup.exe`）；发布到 GitHub Release 后即可自动更新，Mac 包需在 macOS 或 Actions 上构建。
+GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.91，Mac 包为未签名版本。包含综合工作台改版、业务模块、客服工单检索、工单连续录入悬浮窗、桌面端登录、附件图片预览和网页右键菜单，并修复“客服工单”模块 404 的 **v0.3.9** 已在本地构建出 Windows 安装包（`release/nexus-north-0.3.9-x64-setup.exe`）；发布到 GitHub Release 后即可自动更新，Mac 包需在 macOS 或 Actions 上构建。
 
 ## 验证与打包
 

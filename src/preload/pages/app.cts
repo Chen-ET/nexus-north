@@ -12,3 +12,10 @@ if (process.isMainFrame && expectedOrigin && window.location.origin === expected
     }
   }))
 }
+// 本地首页（desktop://home/）没有站点令牌，工单检索由主进程用桌面会话查询。
+if (process.isMainFrame && window.location.protocol === 'desktop:' && window.location.hostname === 'home') {
+  contextBridge.exposeInMainWorld('nexusHome', Object.freeze({
+    version: 1,
+    searchTickets: (keyword: string) => ipcRenderer.invoke('ticket-search:query', keyword)
+  }))
+}

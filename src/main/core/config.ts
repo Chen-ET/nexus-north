@@ -16,6 +16,8 @@ export interface DesktopConfig {
   dingTalk: DingTalkConfig
   /** 客服工单页面路径，快捷功能悬浮窗使用。 */
   ticketComposePath: string
+  /** Web 接口前缀，工单检索直接调用后台接口时使用；生产为 /prod-api。 */
+  webApiPath: string
 }
 
 export interface DingTalkConfig {
@@ -58,9 +60,13 @@ export function parseConfig(raw: unknown, allowLocal = false): DesktopConfig {
     ? value.ticketComposePath.trim()
     : '/desktop/ticket-compose'
   if (!/^\/[A-Za-z0-9/_-]{2,120}$/.test(ticketComposePath)) throw new Error('ticketComposePath 必须是以 / 开头的路径')
+  const webApiPath = typeof value.webApiPath === 'string' && value.webApiPath.trim()
+    ? value.webApiPath.trim().replace(/\/+$/, '')
+    : site.protocol === 'http:' ? '/admin-api' : '/prod-api'
+  if (!/^\/[A-Za-z0-9/_-]{1,120}$/.test(webApiPath)) throw new Error('webApiPath 必须是以 / 开头的路径')
   return {
     siteUrl: site.href, allowedOrigins, authOrigins, closeToTray: value.closeToTray !== false,
-    webVersionUrl, webVersionIntervalSeconds: interval, shellUpdateUrl, tenantId, dingTalk, ticketComposePath
+    webVersionUrl, webVersionIntervalSeconds: interval, shellUpdateUrl, tenantId, dingTalk, ticketComposePath, webApiPath
   }
 }
 

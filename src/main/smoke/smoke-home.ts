@@ -5,22 +5,29 @@ import path from 'node:path'
 
 export async function smokeHome(win: BrowserWindow, contents: WebContents, screenshotDirectory?: string): Promise<void> {
   win.show()
+  await new Promise(resolve => setTimeout(resolve, 500))
   const inspect = () => contents.executeJavaScript(`(() => {
-    const tile = document.querySelector('.function-tile')
+    const hero = document.querySelector('.workbench-hero')
+    const searchPanel = document.querySelector('#ticket-search')
     return {
-      entries: document.querySelectorAll('.function-tile').length,
-      href: tile.querySelector('.tile-open').getAttribute('href'),
-      webUpdateHref: tile.querySelector('.tile-menu a').getAttribute('href'),
-      moreExpanded: tile.querySelector('.tile-more').getAttribute('aria-expanded'),
+      hero: Boolean(hero),
+      href: document.querySelector('.workbench-enter')?.getAttribute('href') || '',
+      webUpdateHref: document.querySelector('.workbench-update')?.getAttribute('href') || '',
       iconWidth: document.querySelector('.jelly-icon').getBoundingClientRect().width,
       headerHidden: getComputedStyle(document.querySelector('.top')).display === 'none',
       overflow: document.documentElement.scrollHeight > innerHeight + 1,
       inlineHandlers: document.querySelectorAll('[onclick]').length,
       noticeOpen: document.querySelector('#login-notice').open,
       slide: document.querySelector('#slide-count').textContent,
-      quickHref: document.querySelector('.quick-item')?.getAttribute('href') || '',
-      quickLabel: document.querySelector('.quick-item strong')?.textContent || '',
+      moduleCount: document.querySelectorAll('.module-card').length,
+      moduleHrefs: [...document.querySelectorAll('.module-card')].map(node => node.getAttribute('href')),
+      quickHref: document.querySelector('a.quick-item')?.getAttribute('href') || '',
+      quickLabel: document.querySelector('a.quick-item strong')?.textContent || '',
       quickCount: document.querySelectorAll('.quick-item').length,
+      searchHidden: searchPanel.hidden,
+      searchExpanded: document.querySelector('#ticket-search-toggle').getAttribute('aria-expanded'),
+      searchFocused: document.activeElement?.id || '',
+      homeBridge: typeof window.nexusHome?.searchTickets,
       preview: document.body.textContent.includes('设计预览')
     }
   })()`)
@@ -28,17 +35,26 @@ export async function smokeHome(win: BrowserWindow, contents: WebContents, scree
     win.setContentSize(size[0], size[1])
     await new Promise(resolve => setTimeout(resolve, 150))
     const state = await inspect()
-    assert.equal(state.entries, 1)
+    assert.equal(state.hero, true)
     assert.equal(state.href, 'desktop://action/workspace')
     assert.equal(state.webUpdateHref, 'desktop://action/web-update')
-    assert.equal(state.moreExpanded, 'false')
-    assert.ok(state.iconWidth >= 86, `图标尺寸 ${state.iconWidth}，容器 ${size.join('×')}`)
+    assert.ok(state.iconWidth >= 76, `图标尺寸 ${state.iconWidth}，容器 ${size.join('×')}`)
     assert.equal(state.overflow, false, `首页应适配 ${size.join('×')} 容器`)
     assert.equal(state.inlineHandlers, 0)
     assert.equal(state.preview, false)
-    assert.equal(state.quickCount, 1, '工作应用面板应包含一个快捷功能')
+    assert.equal(state.moduleCount, 4, '工作台应包含 4 个业务模块')
+    assert.deepEqual(state.moduleHrefs, [
+      'desktop://action/workspace?to=%2Forder%2FserviceReg%2Fcustomer-service%2Ftickets',
+      'desktop://action/workspace?to=%2Forder%2Fallorders',
+      'desktop://action/workspace?to=%2Forder%2Frefund',
+      'desktop://action/workspace?to=%2Forder%2Fclaims'
+    ])
+    assert.equal(state.quickCount, 2, '客服相关下应包含新建工单与工单检索')
     assert.equal(state.quickHref, 'desktop://action/ticket-compose')
     assert.equal(state.quickLabel, '新建客服工单')
+    assert.equal(state.searchHidden, true)
+    assert.equal(state.searchExpanded, 'false')
+    assert.equal(state.homeBridge, 'function', '首页应暴露工单检索桥接')
     if (process.platform === 'win32') assert.equal(state.headerHidden, true)
   }
   let health
@@ -49,23 +65,46 @@ export async function smokeHome(win: BrowserWindow, contents: WebContents, scree
   }
   assert.ok(!health!.className.includes('is-pending'), '业务可用性应在超时内给出结果')
   assert.ok(health!.text.length > 0)
-  await contents.executeJavaScript(`document.querySelector('.tile-more').click(); true`)
-  assert.equal((await inspect()).moreExpanded, 'true')
-  await contents.executeJavaScript(`document.querySelector('.tile-more').click(); true`)
-  assert.equal((await inspect()).moreExpanded, 'false')
+  win.focus()
+  contents.focus()
+  await contents.executeJavaScript(`document.querySelector('#ticket-search-toggle').click(); true`)
+  await new Promise(resolve => setTimeout(resolve, 120))
+  const opened = await inspect()
+  assert.equal(opened.searchHidden, false)
+  assert.equal(opened.searchExpanded, 'true')
+  assert.equal(opened.searchFocused, 'ticket-search-input')
+  await contents.executeJavaScript(`document.querySelector('#ticket-search-close').click(); true`)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  const closed = await inspect()
+  assert.equal(closed.searchHidden, true)
+  assert.equal(closed.searchExpanded, 'false')
   await contents.executeJavaScript(`document.querySelector('[data-slide="1"]').click(); true`)
   assert.equal((await inspect()).slide, '02 / 03')
   await contents.executeJavaScript(`document.querySelector('[data-slide="0"]').click(); document.querySelector('[data-notice="login-notice"]').click(); true`)
   assert.equal((await inspect()).noticeOpen, true)
   await contents.executeJavaScript(`document.querySelector('#login-notice').open = false; true`)
+  const capture = async (target: WebContents, file: string): Promise<void> => {
+    const attached = target.debugger.isAttached()
+    if (!attached) target.debugger.attach('1.3')
+    try {
+      const image = await target.debugger.sendCommand('Page.captureScreenshot', { format: 'png' })
+      writeFileSync(file, Buffer.from(String(image.data), 'base64'))
+    } finally {
+      if (!attached) target.debugger.detach()
+    }
+  }
   if (screenshotDirectory) {
     mkdirSync(screenshotDirectory, { recursive: true })
-    await new Promise(resolve => setTimeout(resolve, 700))
-    writeFileSync(path.join(screenshotDirectory, 'home.png'), (await contents.capturePage()).toPNG())
+    await new Promise(resolve => setTimeout(resolve, 500))
+    await capture(contents, path.join(screenshotDirectory, 'home.png'))
+    await contents.executeJavaScript(`document.querySelector('#ticket-search-toggle').click(); true`)
+    await new Promise(resolve => setTimeout(resolve, 400))
+    await capture(contents, path.join(screenshotDirectory, 'home-search.png'))
+    await contents.executeJavaScript(`document.querySelector('#ticket-search-close').click(); true`)
     const titlebar = win.contentView.children.find(view => 'webContents' in view && (view as WebContentsView).webContents.getURL() === 'desktop://workspace-nav/') as WebContentsView | undefined
-    if (titlebar) writeFileSync(path.join(screenshotDirectory, 'titlebar.png'), (await titlebar.webContents.capturePage()).toPNG())
+    if (titlebar) await capture(titlebar.webContents, path.join(screenshotDirectory, 'titlebar.png'))
   }
   const { smokeSettings } = await import('./smoke-settings')
   await smokeSettings(win)
-  console.log('HOME_SMOKE_OK responsive=true oneRealEntry=true carousel=true notices=true noInlineHandlers=true')
+  console.log('HOME_SMOKE_OK responsive=true workbench=true modules=true search=true carousel=true notices=true noInlineHandlers=true')
 }

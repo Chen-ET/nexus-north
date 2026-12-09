@@ -6,8 +6,8 @@ import path from 'node:path'
 export interface DesktopSession {
   accessToken: string
   refreshToken: string
-  /** 服务端返回的本地时间字符串，如 2026-12-07T10:00:00 */
-  expiresTime: string
+  /** 服务端返回的过期时间：ISO 字符串或 LocalDateTime 序列化后的毫秒时间戳。 */
+  expiresTime: string | number
   userId: number
   username?: string
   nickname?: string
@@ -37,8 +37,18 @@ const REFRESH_THRESHOLD_MS = 10 * 60 * 1000
 /** web-storage-cache 的远期过期时间（9999-12-31），与 Web 端一致。 */
 const FAR_FUTURE = 253402271999000
 
-export function shouldRefresh(expiresTime: string, now = Date.now(), thresholdMs = REFRESH_THRESHOLD_MS): boolean {
-  const expiresAt = Date.parse(expiresTime)
+function toEpochMillis(value: string | number): number {
+  if (typeof value === 'number') return value
+  const text = value.trim()
+  if (/^\d{10,16}$/.test(text)) {
+    const numeric = Number(text)
+    return numeric < 1e12 ? numeric * 1000 : numeric
+  }
+  return Date.parse(text)
+}
+
+export function shouldRefresh(expiresTime: string | number, now = Date.now(), thresholdMs = REFRESH_THRESHOLD_MS): boolean {
+  const expiresAt = toEpochMillis(expiresTime)
   if (!Number.isFinite(expiresAt)) return true
   return expiresAt - now <= thresholdMs
 }
@@ -76,7 +86,7 @@ interface LoginData {
   userId?: number
   accessToken?: string
   refreshToken?: string
-  expiresTime?: string
+  expiresTime?: string | number
   username?: string
   nickname?: string
   avatar?: string

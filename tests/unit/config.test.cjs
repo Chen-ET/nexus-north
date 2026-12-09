@@ -44,6 +44,15 @@ test('Web 检测仅允许同源版本文件并限制检测频率', () => {
   assert.throws(() => parseConfig({ ...base, webVersionIntervalSeconds: 0 }))
   assert.equal(parseConfig({ ...base, webVersionUrl: 'https://work.example.com/version.json' }).webVersionIntervalSeconds, 300)
 })
+test('Web 接口前缀默认生产环境，允许覆盖且必须为站内路径', () => {
+  const config = parseConfig(base)
+  assert.equal(config.webApiPath, '/prod-api')
+  assert.equal(parseConfig({ siteUrl: 'http://127.0.0.1:3000' }, true).webApiPath, '/admin-api')
+  assert.equal(parseConfig({ ...base, webApiPath: '/admin-api/' }).webApiPath, '/admin-api')
+  for (const value of ['admin-api', 'https://evil.test/api', '/api?x=1', '../api']) {
+    assert.throws(() => parseConfig({ ...base, webApiPath: value }), String(value))
+  }
+})
 test('新窗口来源由显式配置决定，外链不允许系统协议', () => {
   const config = parseConfig({ ...base, allowedOrigins: ['https://login.example.com'] })
   assert.equal(isTrustedUrl('https://login.example.com/callback', config), true)

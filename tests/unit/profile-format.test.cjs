@@ -9,6 +9,7 @@ test('ISO 与数组形式的时间都能格式化', () => {
   const array = formatExpiryTime([2026, 12, 6, 21, 0, 0])
   assert.equal(array, iso)
   assert.notEqual(formatExpiryTime(1765035600000), '未知')
+  assert.equal(formatExpiryTime('1765035600000'), formatExpiryTime(1765035600000))
 })
 
 test('缺失或非法时间返回“未知”', () => {
