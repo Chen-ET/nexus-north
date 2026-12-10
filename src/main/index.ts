@@ -4,7 +4,7 @@ import { confirmUpdateInstall } from './updates/update-install'
 import { buildUpdateSources, fastestSource, parseUpdateVersion, type UpdateSourceDefinition, type UpdateSourceProbe } from './updates/update-sources'
 import { MirrorProvider } from './updates/mirror-provider'
 import { UpdateProgressWindow } from './updates/update-progress'
-import { showAppDialog } from './core/app-dialog'
+import { showAppDialog, type AppDialogResult } from './core/app-dialog'
 import { readPreferences, writePreferences, restoreBounds, closeAction, type Preferences } from './core/preferences'
 import { RotatingLogger } from './core/logger'
 import { connectionProblem, statusPage } from './core/connection'
@@ -14,6 +14,7 @@ import { canDownloadUpdate, downloadPage, downloadAfterConfirmation } from './up
 import { selectDmg, downloadDmg, verifyDmg, type DmgAsset } from './updates/dmg-update'
 import { NotificationGate } from './features/desktop-notifications'
 import { isWorkspacePage, parseWebVersion, shouldPromptWebVersion } from './updates/web-version'
+import { WebUpdateNotice } from './updates/web-update-notice'
 import { decideUpdateNotice } from './updates/update-notice-policy'
 import { buildPageContextMenu, type ContextAction } from './features/context-menu'
 import { parseReleaseNotes, type ReleaseNotes } from './updates/release-notes'
@@ -113,6 +114,8 @@ let probeCache: { at: number; probes: UpdateSourceProbe[] } | undefined
 let updateNotice: Notification | undefined
 let webCheckBusy = false
 let webCheckStartedAt = 0
+// “Web 已发布新版本”弹窗单例：同一时间只允许一个，同版本不重复提示。
+const webNotice = new WebUpdateNotice()
 let shellTimer: NodeJS.Timeout | undefined
 let logger: RotatingLogger | undefined
 let preferences: Preferences = {}
@@ -1117,13 +1120,37 @@ async function checkWebVersion(manual = false): Promise<void> {
       }
       return
     }
-    const result = await showAppDialog({
-      type: 'info', title: 'Web 已发布新版本', message: 'Web 已发布新版本', detail: `版本：${info.version}\n请先保存编辑内容、完成上传和生成任务，再刷新。`,
-      buttons: ['稍后', '刷新页面'], defaultId: 0, cancelId: 0
-    }, mainWindow)
+    // 弹窗单例：检测间隔只有 60 秒，弹窗还开着时又检测到新版本只合并记录，
+    // 不排队再弹一次，避免攒出多个一模一样的弹窗、要点 n 次。
+    const decision = webNotice.decide(info.version, manual)
+    if (decision === 'merge') {
+      webNotice.merge(info.version)
+      log(`Web 新版本 ${info.version} 在提示期间发布，合并到当前弹窗`)
+      return
+    }
+    if (decision === 'skip') {
+      if (changed) log(`Web ${info.version} 已提示过，本次不再重复弹窗`)
+      return
+    }
+    webNotice.begin(info.version)
+    let result: AppDialogResult
+    try {
+      result = await showAppDialog({
+        type: 'info', title: 'Web 已发布新版本', message: 'Web 已发布新版本', detail: `版本：${info.version}\n请先保存编辑内容、完成上传和生成任务，再刷新。`,
+        buttons: ['稍后', '刷新页面'], defaultId: 0, cancelId: 0
+      }, mainWindow)
+    } catch (error) {
+      webNotice.reset()
+      throw error
+    }
+    // 弹窗关闭即解除单例；期间合并进来的新版本在下一轮检测里单独提示一次。
+    const settled = webNotice.settle(info.version)
+    const latest = settled.version
+    if (settled.merged) log(`Web 在提示期间又更新到 ${settled.version}，刷新会直接使用最新版本`)
     if (result.response === 1) {
       const contents = pageView?.webContents
       if (!contents || contents.isDestroyed()) {
+        webNotice.reset()
         await showAppDialog({ type: 'warning', title: 'Web 刷新失败', message: '没有可刷新的工作台页面', detail: '检测基线未更新，下次检查会再次提示。' }, mainWindow)
         return
       }
@@ -1172,9 +1199,11 @@ async function checkWebVersion(manual = false): Promise<void> {
         } catch (error) {
           log(`恢复刷新前页面失败: ${String(error)}`)
         }
-        lastVersion = info.version
-        log(`Web 页面已刷新到 ${info.version}`)
+        // 页面已重新加载，基线对齐到弹窗期间看到的最新版本，避免刚刷新又提示一次。
+        lastVersion = latest
+        log(`Web 页面已刷新到 ${latest}`)
       } catch (error) {
+        webNotice.reset()
         log(`Web 页面刷新失败: ${String(error)}`)
         await showAppDialog({
           type: 'warning', title: 'Web 刷新失败', message: '没有完成页面刷新',
