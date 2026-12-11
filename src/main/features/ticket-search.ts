@@ -11,17 +11,43 @@ const MAX_RESPONSE_TEXT = 200
 const REQUEST_TIMEOUT_MS = 12_000
 
 export type TicketStatusTone = 'new' | 'active' | 'waiting' | 'done' | 'unknown'
+/** 自动化/协同信息只表达业务结果，用独立色调，不沿用工单状态。 */
+export type TicketMetaTone = 'success' | 'warning' | 'danger' | 'info' | 'active' | 'neutral'
 
 export interface TicketSearchItem {
   id: number
   ticketNo: string
   title: string
   description: string
+  solution: string
   status: string
   statusLabel: string
   statusTone: TicketStatusTone
   /** 统一成 `YYYY-MM-DD HH:mm`，取不到时为空字符串。 */
   createTime: string
+  /** 自动化任务摘要：状态、回执单号、是否需要关注、回执时间。 */
+  automationStatus: string
+  automationStatusText: string
+  automationOrderNo: string
+  automationNeedsAttention: boolean
+  automationAckedAt: string
+  automationTone: TicketMetaTone
+  /** 协同进度摘要：运单轨迹、仓库任务或售后群等。 */
+  collaborationState: string
+  collaborationStatusText: string
+  collaborationSummary: string
+  collaborationSource: string
+  collaborationTime: string
+  collaborationTone: TicketMetaTone
+  /** 处理时间线入口详情：事件列表按时间倒序展示。 */
+  timeline: TicketTimelineItem[]
+}
+
+export interface TicketTimelineItem {
+  id: string
+  time: string
+  title: string
+  content: string
 }
 
 export interface TicketSearchSuccess {
@@ -60,6 +86,34 @@ const STATUS_META: Record<string, { label: string; tone: TicketStatusTone }> = {
   PENDING_CONFIRMATION: { label: '待确认', tone: 'waiting' },
   RESOLVED: { label: '已完成', tone: 'done' },
   CLOSED: { label: '已关闭', tone: 'done' }
+}
+
+/** 与服务端 automationStatusText 对应的语义色；未知状态保持中性。 */
+export function automationTone(status: unknown): TicketMetaTone {
+  switch (typeof status === 'string' ? status.trim().toUpperCase() : '') {
+    case 'CREATED': return 'success'
+    case 'CANCELLED':
+    case 'IGNORED': return 'info'
+    case 'FAILED':
+    case 'CREATE_UNCANCELLABLE': return 'danger'
+    case 'WAIT_CREATE':
+    case 'CANCELLING':
+    case 'CREATED_IGNORED': return 'warning'
+    default: return 'neutral'
+  }
+}
+
+/** 协同状态色：待处理黄、处理中蓝、完成绿、失败红、取消灰。 */
+export function collaborationTone(state: unknown): TicketMetaTone {
+  switch (typeof state === 'string' ? state.trim().toUpperCase() : '') {
+    case 'PENDING': return 'warning'
+    case 'PROCESSING': return 'active'
+    case 'DONE': return 'success'
+    case 'FAILED': return 'danger'
+    case 'CANCELLED': return 'info'
+    case 'NONE': return 'neutral'
+    default: return 'neutral'
+  }
 }
 
 /** 去掉控制字符和首尾空白；过长或为空时视为无效。 */
@@ -125,16 +179,51 @@ export function mapTicketRow(raw: unknown): TicketSearchItem | null {
   if (!id && !ticketNo) return null
   const status = text(row.status, 32).toUpperCase()
   const meta = STATUS_META[status] ?? { label: status || '状态未知', tone: 'unknown' as const }
+  const automationStatus = text(row.automationStatus, 32).toUpperCase()
+  const collaborationState = text(row.collaborationState, 32).toUpperCase()
   return {
     id,
     ticketNo,
     title: text(row.title, MAX_RESPONSE_TEXT) || '未填写工单问题',
     description: text(row.description, MAX_RESPONSE_TEXT),
+    solution: text(row.solution, MAX_RESPONSE_TEXT),
     status,
     statusLabel: meta.label,
     statusTone: meta.tone,
-    createTime: normalizeTicketTime(row.createTime)
+    createTime: normalizeTicketTime(row.createTime),
+    automationStatus,
+    automationStatusText: text(row.automationStatusText, 80) || automationStatus,
+    automationOrderNo: text(row.automationOrderNo, 64),
+    automationNeedsAttention: row.automationNeedsAttention === true || row.automationNeedsAttention === 'true',
+    automationAckedAt: normalizeTicketTime(row.automationAckedAt),
+    automationTone: automationTone(automationStatus),
+    collaborationState,
+    collaborationStatusText: text(row.collaborationStatusText, 80) || collaborationState,
+    collaborationSummary: text(row.collaborationSummary, 160),
+    collaborationSource: text(row.collaborationSource, 40),
+    collaborationTime: normalizeTicketTime(row.collaborationTime),
+    collaborationTone: collaborationTone(collaborationState),
+    timeline: buildTimeline(row)
   }
+}
+
+/** 把时间线事件映射为可展示条目，服务端可能返回 events/timeline/history。 */
+function buildTimeline(row: Record<string, unknown>): TicketTimelineItem[] {
+  const rawList = Array.isArray(row.events) ? row.events
+    : Array.isArray(row.timeline) ? row.timeline
+      : Array.isArray(row.history) ? row.history
+        : []
+  const items: TicketTimelineItem[] = []
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== 'object') continue
+    const event = raw as Record<string, unknown>
+    const id = text(event.id, 64) || text(event.eventId, 64) || String(items.length)
+    const time = normalizeTicketTime(event.time) || normalizeTicketTime(event.createTime) || normalizeTicketTime(event.createdAt)
+    const title = text(event.title, 80) || text(event.eventType, 80) || text(event.type, 80) || text(event.name, 80)
+    const content = text(event.content, MAX_RESPONSE_TEXT) || text(event.description, MAX_RESPONSE_TEXT) || text(event.remark, MAX_RESPONSE_TEXT) || text(event.detail, MAX_RESPONSE_TEXT)
+    if (title || content) items.push({ id, time, title: title || '记录', content })
+  }
+  return items
 }
 
 export interface ParsedTicketPage {

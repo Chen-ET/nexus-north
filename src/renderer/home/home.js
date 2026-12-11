@@ -110,6 +110,123 @@ function setSearchExpanded(expanded) {
   })
 }
 
+function createTicketAction(label, statusText, detail, tone, badge, title) {
+  const item = document.createElement('span')
+  item.className = 'ticket-action'
+  item.title = title || [statusText, detail].filter(Boolean).join(' · ')
+  const labelNode = document.createElement('em')
+  labelNode.textContent = label
+  const dot = document.createElement('i')
+  dot.className = `ticket-meta-dot is-${tone || 'neutral'}`
+  const status = document.createElement('span')
+  status.className = 'ticket-action-status'
+  status.textContent = statusText || '—'
+  item.append(labelNode, dot, status)
+  if (badge) {
+    const badgeNode = document.createElement('span')
+    badgeNode.className = 'ticket-action-badge'
+    badgeNode.textContent = badge
+    item.append(badgeNode)
+  }
+  if (detail) {
+    const detailNode = document.createElement('span')
+    detailNode.className = 'ticket-action-detail'
+    detailNode.textContent = detail
+    item.append(detailNode)
+  }
+  return item
+}
+
+function renderTicketActions(item) {
+  const actions = document.createElement('div')
+  actions.className = 'ticket-result-actions'
+  const automationDetail = ''
+  actions.append(createTicketAction(
+    '自动化',
+    item.automationStatusText,
+    automationDetail,
+    item.automationTone,
+    item.automationNeedsAttention ? '需关注' : '',
+    [item.automationStatusText, item.automationOrderNo ? `单号 ${item.automationOrderNo}` : '', item.automationAckedAt].filter(Boolean).join(' · ')
+  ))
+  actions.append(createTicketAction(
+    '协同',
+    item.collaborationStatusText,
+    '',
+    item.collaborationTone,
+    '',
+    [item.collaborationSource, item.collaborationStatusText, item.collaborationSummary, item.collaborationTime].filter(Boolean).join(' · ')
+  ))
+  return actions
+}
+
+function createTicketContent(label, value) {
+  const item = document.createElement('span')
+  item.className = 'ticket-content'
+  const labelNode = document.createElement('em')
+  labelNode.textContent = label
+  const valueNode = document.createElement('span')
+  valueNode.textContent = value || '—'
+  if (value) valueNode.title = value
+  else valueNode.classList.add('is-empty')
+  item.append(labelNode, valueNode)
+  return item
+}
+
+function renderTicketTimeline(item) {
+  const wrap = document.createElement('div')
+  wrap.className = 'ticket-timeline'
+  const toggle = document.createElement('button')
+  toggle.type = 'button'
+  toggle.className = 'ticket-timeline-toggle'
+  toggle.setAttribute('aria-expanded', 'false')
+  const label = document.createElement('span')
+  label.textContent = `处理时间线（${item.timeline.length}）`
+  const arrow = document.createElement('span')
+  arrow.className = 'ticket-timeline-arrow'
+  arrow.textContent = '▾'
+  toggle.append(label, arrow)
+  const list = document.createElement('ol')
+  list.className = 'ticket-timeline-list'
+  list.hidden = true
+  for (const entry of item.timeline) {
+    const row = document.createElement('li')
+    const head = document.createElement('div')
+    head.className = 'ticket-timeline-head'
+    const title = document.createElement('span')
+    title.className = 'ticket-timeline-title'
+    title.textContent = entry.title
+    head.append(title)
+    if (entry.time) {
+      const time = document.createElement('time')
+      time.className = 'ticket-timeline-time'
+      time.dateTime = entry.time
+      time.textContent = entry.time.slice(5)
+      head.append(time)
+    }
+    row.append(head)
+    if (entry.content) {
+      const content = document.createElement('p')
+      content.textContent = entry.content
+      row.append(content)
+    }
+    list.append(row)
+  }
+  if (!item.timeline.length) {
+    const empty = document.createElement('li')
+    empty.className = 'ticket-timeline-empty'
+    empty.textContent = '暂无处理记录'
+    list.append(empty)
+  }
+  toggle.addEventListener('click', () => {
+    const open = !list.hidden
+    list.hidden = open
+    toggle.setAttribute('aria-expanded', String(!open))
+  })
+  wrap.append(toggle, list)
+  return wrap
+}
+
 function renderTicketResults(items, truncated) {
   searchResults.replaceChildren()
   const fragment = document.createDocumentFragment()
@@ -130,16 +247,24 @@ function renderTicketResults(items, truncated) {
       time.className = 'ticket-result-time'
       time.dateTime = item.createTime
       time.textContent = item.createTime
+      time.title = `工单创建 ${item.createTime}`
       line.append(time)
     }
     const title = document.createElement('strong')
     title.textContent = item.title || '未填写工单问题'
     row.append(line, title)
-    if (item.description) {
-      const description = document.createElement('p')
-      description.textContent = item.description
-      row.append(description)
-    }
+    const content = document.createElement('div')
+    content.className = 'ticket-content-line'
+    const divider = document.createElement('span')
+    divider.className = 'ticket-content-divider'
+    content.append(
+      createTicketContent('问题描述', item.description),
+      divider,
+      createTicketContent('处理方案', item.solution)
+    )
+    row.append(content)
+    row.append(renderTicketActions(item))
+    if (item.timeline?.length) row.append(renderTicketTimeline(item))
     fragment.append(row)
   }
   searchResults.append(fragment)

@@ -99,7 +99,43 @@ export async function smokeHome(win: BrowserWindow, contents: WebContents, scree
     await capture(contents, path.join(screenshotDirectory, 'home.png'))
     await contents.executeJavaScript(`document.querySelector('#ticket-search-toggle').click(); true`)
     await new Promise(resolve => setTimeout(resolve, 400))
-    await capture(contents, path.join(screenshotDirectory, 'home-search.png'))
+    await contents.executeJavaScript(`(() => {
+      renderTicketResults([
+        {
+          id: 1, ticketNo: 'CS-041D7A6CCEFC429A9581', title: '商品问题/包装类 - 773456241557737', description: '少配件', solution: '补发',
+          status: 'PENDING_CONFIRMATION', statusLabel: '待确认', statusTone: 'waiting', createTime: '2026-12-11 15:05',
+          automationStatus: 'CREATED', automationStatusText: '已创建', automationOrderNo: 'JY2026121118648', automationNeedsAttention: true,
+          automationAckedAt: '2026-12-11 15:17', automationTone: 'success',
+          collaborationState: 'PROCESSING', collaborationStatusText: '仓库协同处理中',
+          collaborationSummary: '处理方案：补发；等待仓库协同任务', collaborationSource: '仓库协同',
+          collaborationTime: '2026-12-11 15:02', collaborationTone: 'active',
+          timeline: [
+            { id: '1', time: '2026-12-11 15:17', title: '自动化已回执', content: '补发单号 JY2026121118648' },
+            { id: '2', time: '2026-12-11 15:02', title: '协同处理中', content: '等待仓库协同任务' }
+          ]
+        },
+        {
+          id: 2, ticketNo: 'CS-20261208-014', title: '快递显示签收但客户未收到', description: '', solution: '',
+          status: 'WAITING_EXTERNAL', statusLabel: '等待外部', statusTone: 'waiting', createTime: '2026-12-08 16:42',
+          automationStatus: '', automationStatusText: '', automationOrderNo: '', automationNeedsAttention: false,
+          automationAckedAt: '', automationTone: 'neutral',
+          collaborationState: 'PENDING', collaborationStatusText: '末端已签收，请协同处理',
+          collaborationSummary: '快递已显示签收，客户反馈未收到', collaborationSource: '运单管理',
+          collaborationTime: '2026-12-08 16:40', collaborationTone: 'warning',
+          timeline: []
+        }
+      ], false)
+      document.querySelector('#ticket-search-input').value = '773456241557737'
+      document.querySelector('#ticket-search-status').textContent = '找到 2 个相关工单，最近一次 2026-12-11 15:05'
+      return true
+    })(); true`)
+    await new Promise(resolve => setTimeout(resolve, 250))
+    await capture(contents, path.join(screenshotDirectory, 'home-search-results.png'))
+    await contents.executeJavaScript(`document.querySelector('.ticket-timeline-toggle').click(); true`)
+    await new Promise(resolve => setTimeout(resolve, 250))
+    await capture(contents, path.join(screenshotDirectory, 'home-search-timeline.png'))
+    const timelineOpen = await contents.executeJavaScript(`document.querySelector('.ticket-timeline-list')?.hidden === false`)
+    console.log(`TIMELINE_OPEN ${timelineOpen}`)
     await contents.executeJavaScript(`document.querySelector('#ticket-search-close').click(); true`)
     const titlebar = win.contentView.children.find(view => 'webContents' in view && (view as WebContentsView).webContents.getURL() === 'desktop://workspace-nav/') as WebContentsView | undefined
     if (titlebar) await capture(titlebar.webContents, path.join(screenshotDirectory, 'titlebar.png'))

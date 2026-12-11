@@ -7,6 +7,7 @@ export type ContextAction =
   | 'open-image' | 'save-image' | 'copy-image' | 'copy-image-link'
   | 'open-link' | 'copy-link'
   | 'copy' | 'cut' | 'paste' | 'select-all'
+  | 'copy-page-url' | 'open-external'
   | 'reload'
 
 export interface PageContext {
@@ -15,12 +16,22 @@ export interface PageContext {
   linkURL: string
   mediaType: string
   srcURL: string
+  /**
+   * 顶层页面地址，用于“复制当前网页链接”和“在外部浏览器打开”。
+   * 只有业务站点的 http(s) 页面才传值；desktop:// 本地页、图片预览和授权页传空串，
+   * 这两项不会出现。
+   */
+  pageURL: string
 }
 
 export interface ContextMenuItem {
   action?: ContextAction
   label?: string
   separator?: boolean
+}
+
+function isWebAddress(value: string): boolean {
+  return /^https?:\/\//i.test(value)
 }
 
 export function buildPageContextMenu(context: PageContext): ContextMenuItem[] {
@@ -49,6 +60,14 @@ export function buildPageContextMenu(context: PageContext): ContextMenuItem[] {
   } else if (context.selectionText.trim()) {
     if (items.length) items.push({ separator: true })
     items.push({ action: 'copy', label: '复制' })
+  }
+  // 页面级操作固定放在刷新之前：复制的是当前 SPA 路由地址，外部浏览器打开同一地址。
+  if (isWebAddress(context.pageURL)) {
+    if (items.length) items.push({ separator: true })
+    items.push(
+      { action: 'copy-page-url', label: '复制当前网页链接' },
+      { action: 'open-external', label: '在外部浏览器打开' }
+    )
   }
   if (items.length) items.push({ separator: true })
   items.push({ action: 'reload', label: '刷新页面' })

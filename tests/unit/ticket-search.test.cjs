@@ -1,7 +1,9 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const {
+  automationTone,
   buildTicketPageUrl,
+  collaborationTone,
   mapTicketRow,
   mergeTicketRows,
   normalizeTicketKeyword,
@@ -55,16 +57,81 @@ test('工单行映射状态名称与轻量字段，无 id 但有工单号也保�
     ticketNo: 'CS-20261208-001',
     title: '商品破损',
     description: '客户反馈外箱破损',
+    solution: '',
     status: 'IN_PROGRESS',
     statusLabel: '处理中',
     statusTone: 'active',
-    createTime: '2026-12-08 10:20'
+    createTime: '2026-12-08 10:20',
+    automationStatus: '',
+    automationStatusText: '',
+    automationOrderNo: '',
+    automationNeedsAttention: false,
+    automationAckedAt: '',
+    automationTone: 'neutral',
+    collaborationState: '',
+    collaborationStatusText: '',
+    collaborationSummary: '',
+    collaborationSource: '',
+    collaborationTime: '',
+    collaborationTone: 'neutral'
   })
   assert.equal(mapTicketRow({ ticketNo: 'CS-2' }).id, 0)
   assert.equal(mapTicketRow({ id: 1 }).ticketNo, '')
   assert.equal(mapTicketRow({ id: 1 }).title, '未填写工单问题')
   assert.equal(mapTicketRow({ desc: 'x' }), null)
   assert.equal(mapTicketRow({ id: 1, status: 'UNKNOWN' }).statusLabel, 'UNKNOWN')
+})
+
+test('自动化与协同字段映射为可展示的状态、单号、摘要与时间', () => {
+  const item = mapTicketRow({
+    id: 7,
+    ticketNo: 'CS-20261211-001',
+    status: 'PENDING_CONFIRMATION',
+    description: '少配件',
+    solution: '补发',
+    automationType: 'RESHIP',
+    automationStatus: 'CREATED',
+    automationStatusText: '已建单',
+    automationOrderNo: 'SF1234567890',
+    automationNeedsAttention: true,
+    automationAckedAt: '2026-12-11 14:00:00',
+    collaborationType: 'LOGISTICS',
+    collaborationSource: '仓库协同',
+    collaborationState: 'PROCESSING',
+    collaborationStatusText: '仓库协同处理中',
+    collaborationSummary: '处理方案：补发；等待仓库协同任务',
+    collaborationTime: '2026-12-11 15:05:00'
+  })
+  assert.equal(item.automationStatus, 'CREATED')
+  assert.equal(item.description, '少配件')
+  assert.equal(item.solution, '补发')
+  assert.equal(item.automationStatusText, '已建单')
+  assert.equal(item.automationOrderNo, 'SF1234567890')
+  assert.equal(item.automationNeedsAttention, true)
+  assert.equal(item.automationAckedAt, '2026-12-11 14:00')
+  assert.equal(item.automationTone, 'success')
+  assert.equal(item.collaborationState, 'PROCESSING')
+  assert.equal(item.collaborationStatusText, '仓库协同处理中')
+  assert.equal(item.collaborationSummary, '处理方案：补发；等待仓库协同任务')
+  assert.equal(item.collaborationTime, '2026-12-11 15:05')
+  assert.equal(item.collaborationTone, 'active')
+})
+
+test('自动化与协同状态色调对应服务端语义', () => {
+  assert.equal(automationTone('CREATED'), 'success')
+  assert.equal(automationTone('WAIT_CREATE'), 'warning')
+  assert.equal(automationTone('CANCELLING'), 'warning')
+  assert.equal(automationTone('FAILED'), 'danger')
+  assert.equal(automationTone('CREATE_UNCANCELLABLE'), 'danger')
+  assert.equal(automationTone('CANCELLED'), 'info')
+  assert.equal(automationTone('SOMETHING_ELSE'), 'neutral')
+  assert.equal(collaborationTone('PENDING'), 'warning')
+  assert.equal(collaborationTone('PROCESSING'), 'active')
+  assert.equal(collaborationTone('DONE'), 'success')
+  assert.equal(collaborationTone('FAILED'), 'danger')
+  assert.equal(collaborationTone('CANCELLED'), 'info')
+  assert.equal(collaborationTone('NONE'), 'neutral')
+  assert.equal(collaborationTone(undefined), 'neutral')
 })
 
 test('解析分页响应，业务错误给出可读提示', () => {

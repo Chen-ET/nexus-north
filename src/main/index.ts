@@ -925,6 +925,17 @@ function runContextAction(action: ContextAction, contents: Electron.WebContents,
       case 'cut': contents.cut(); break
       case 'paste': contents.paste(); break
       case 'select-all': contents.selectAll(); break
+      // 复制/打开的是顶层页面当前地址（含 SPA 路由），不是被点中的链接或 iframe。
+      case 'copy-page-url': {
+        const pageUrl = contents.getURL()
+        if (isExternalUrl(pageUrl)) clipboard.writeText(pageUrl)
+        break
+      }
+      case 'open-external': {
+        const pageUrl = contents.getURL()
+        if (isExternalUrl(pageUrl)) void shell.openExternal(pageUrl).catch(error => log(`外部浏览器打开失败: ${String(error)}`))
+        break
+      }
       case 'reload': contents.reload(); break
     }
   } catch (error) { log(`右键菜单操作失败: ${String(error)}`) }
@@ -944,7 +955,9 @@ function attachPageContextMenu(contents: Electron.WebContents): void {
       selectionText: params.selectionText,
       linkURL: params.linkURL,
       mediaType: params.mediaType,
-      srcURL: params.srcURL
+      srcURL: params.srcURL,
+      // 仅业务站点页面提供“复制当前网页链接 / 在外部浏览器打开”，授权页与 desktop:// 本地页不显示。
+      pageURL: isTrustedUrl(url, config) ? url : ''
     })
     const template = items.map(item => item.separator
       ? { type: 'separator' as const }
