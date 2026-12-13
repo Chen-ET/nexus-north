@@ -39,15 +39,6 @@ export interface TicketSearchItem {
   collaborationSource: string
   collaborationTime: string
   collaborationTone: TicketMetaTone
-  /** 处理时间线入口详情：事件列表按时间倒序展示。 */
-  timeline: TicketTimelineItem[]
-}
-
-export interface TicketTimelineItem {
-  id: string
-  time: string
-  title: string
-  content: string
 }
 
 export interface TicketSearchSuccess {
@@ -202,28 +193,8 @@ export function mapTicketRow(raw: unknown): TicketSearchItem | null {
     collaborationSummary: text(row.collaborationSummary, 160),
     collaborationSource: text(row.collaborationSource, 40),
     collaborationTime: normalizeTicketTime(row.collaborationTime),
-    collaborationTone: collaborationTone(collaborationState),
-    timeline: buildTimeline(row)
+    collaborationTone: collaborationTone(collaborationState)
   }
-}
-
-/** 把时间线事件映射为可展示条目，服务端可能返回 events/timeline/history。 */
-function buildTimeline(row: Record<string, unknown>): TicketTimelineItem[] {
-  const rawList = Array.isArray(row.events) ? row.events
-    : Array.isArray(row.timeline) ? row.timeline
-      : Array.isArray(row.history) ? row.history
-        : []
-  const items: TicketTimelineItem[] = []
-  for (const raw of rawList) {
-    if (!raw || typeof raw !== 'object') continue
-    const event = raw as Record<string, unknown>
-    const id = text(event.id, 64) || text(event.eventId, 64) || String(items.length)
-    const time = normalizeTicketTime(event.time) || normalizeTicketTime(event.createTime) || normalizeTicketTime(event.createdAt)
-    const title = text(event.title, 80) || text(event.eventType, 80) || text(event.type, 80) || text(event.name, 80)
-    const content = text(event.content, MAX_RESPONSE_TEXT) || text(event.description, MAX_RESPONSE_TEXT) || text(event.remark, MAX_RESPONSE_TEXT) || text(event.detail, MAX_RESPONSE_TEXT)
-    if (title || content) items.push({ id, time, title: title || '记录', content })
-  }
-  return items
 }
 
 export interface ParsedTicketPage {

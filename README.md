@@ -121,7 +121,7 @@ artifacts/       本地冒烟临时产物（git 忽略，可随时删除）
 - **业务模块**：客服工单、全部订单、退款管理、理赔记录，点击后带着对应路由进入线上工作台（`/order/serviceReg/customer-service/tickets`、`/order/allorders`、`/order/refund`、`/order/claims`）。客户端只放行这四个白名单路由，其他地址回落到工作台首页。
 - **快捷功能 · 客服相关**：
   - **新建客服工单**：打开置顶小窗，默认加载 `{站点}/desktop/ticket-compose?embed=create-ticket`（可用 `ticketComposePath` 覆盖）。Web 在该模式下只显示新建弹窗：提交成功后回到第一步并清空表单，窗口保持打开，适合连续登记；取消或关闭弹窗则收起悬浮窗。工单创建成功后客户端会发一条桌面通知，提示可以继续录入。
-  - **工单检索**：输入订单号或运单号，直接显示已经提过的工单问题、问题描述、处理方案、工单时间与状态，并带出自动化状态和协同进度，方便客服先确认是否重复登记、处理链路走到哪一步。详见 [工单检索](docs/ticket-search.md)。
+  - **工单检索**：输入订单号或运单号，直接显示已经提过的工单问题、问题描述与处理方案面板、自动化/协同标签、工单时间与状态；每条结果可展开“处理时间线”，按需加载详情事件，方便客服先确认是否重复登记、处理链路走到哪一步。打开检索时会保留工作台顶部，结果区独立滚动，关闭后恢复业务模块与快捷功能。详见 [工单检索](docs/ticket-search.md)。
 
 工单小窗的位置与尺寸保存在 `preferences.json` 的 `ticketComposeWindow`；与主工作台共用登录会话，未登录时显示登录页。页面通过 `window.nexusTicket` 桥接发送 `ready/created/closed`，普通浏览器没有该对象时退回 `postMessage` 或 `window.close()`，Web 原有行为不变。
 
@@ -179,7 +179,7 @@ artifacts/       本地冒烟临时产物（git 忽略，可随时删除）
 - 正式签名 Mac 保留原生更新安装路径，同样需要用户确认下载与安装。
 - 启动后及每四小时后台检查只提醒，不下载安装包。发现新版本会弹出“忽略此版本 / 稍后 / 去更新”提示，选择“去更新”进入更新中心，选择“忽略此版本”后该版本不再自动提醒（更高版本仍会提示）。显式设置空的 `shellUpdateUrl` 可以关闭更新。
 
-GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.91，Mac 包为未签名版本。包含综合工作台改版、业务模块、客服工单检索（自动化/协同信息并入头部行，展示问题描述与处理方案）、工单连续录入悬浮窗、桌面端登录、网页右键复制链接/外部浏览器打开、Web 更新弹窗合并去重的 **v0.3.14** 已在本地构建出 Windows 安装包（`release/nexus-north-0.3.14-x64-setup.exe`）；发布到 GitHub Release 后即可自动更新，Mac 包需在 macOS 或 Actions 上构建。
+GitHub 源码仓库保留 `RELEASES_TOKEN` 用于发布完整 Release。镜像和更新源在 [更新源配置](config/update-source.json) 中统一配置。线上最新 Release 为 v0.2.91，Mac 包为未签名版本。包含综合工作台改版、业务模块、客服工单检索（问题描述/处理方案面板、自动化/协同标签、可展开处理时间线，检索时保留工作台头部）、工单连续录入悬浮窗、桌面端登录、网页右键复制链接/外部浏览器打开、Web 更新弹窗合并去重的 **v0.3.17** 已在本地构建出 Windows 安装包（`release/nexus-north-0.3.17-x64-setup.exe`）；发布到 GitHub Release 后即可自动更新，Mac 包需在 macOS 或 Actions 上构建。
 
 ## 验证与打包
 

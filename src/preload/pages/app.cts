@@ -16,6 +16,7 @@ if (process.isMainFrame && expectedOrigin && window.location.origin === expected
 if (process.isMainFrame && window.location.protocol === 'desktop:' && window.location.hostname === 'home') {
   contextBridge.exposeInMainWorld('nexusHome', Object.freeze({
     version: 1,
-    searchTickets: (keyword: string) => ipcRenderer.invoke('ticket-search:query', keyword)
+    searchTickets: (keyword: string) => ipcRenderer.invoke('ticket-search:query', keyword),
+    ticketTimeline: (ticketId: number) => ipcRenderer.invoke('ticket-timeline:query', ticketId)
   }))
 }

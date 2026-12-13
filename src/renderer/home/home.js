@@ -102,67 +102,19 @@ function setSearchStatus(text, tone = '') {
 function setSearchExpanded(expanded) {
   searchPanel.hidden = !expanded
   searchToggle.setAttribute('aria-expanded', String(expanded))
+  const body = document.querySelector('.workbench-body')
+  if (body) {
+    body.classList.toggle('is-searching', expanded)
+    body.scrollTop = 0
+  }
   if (!expanded) return
   searchInput.focus({ preventScroll: true })
-  requestAnimationFrame(() => {
-    searchPanel.scrollIntoView({ block: 'nearest', behavior: reduceMotion.matches ? 'instant' : 'smooth' })
-    searchInput.focus({ preventScroll: true })
-  })
+  requestAnimationFrame(() => searchInput.focus({ preventScroll: true }))
 }
 
-function createTicketAction(label, statusText, detail, tone, badge, title) {
+function createTicketDetailItem(label, value) {
   const item = document.createElement('span')
-  item.className = 'ticket-action'
-  item.title = title || [statusText, detail].filter(Boolean).join(' · ')
-  const labelNode = document.createElement('em')
-  labelNode.textContent = label
-  const dot = document.createElement('i')
-  dot.className = `ticket-meta-dot is-${tone || 'neutral'}`
-  const status = document.createElement('span')
-  status.className = 'ticket-action-status'
-  status.textContent = statusText || '—'
-  item.append(labelNode, dot, status)
-  if (badge) {
-    const badgeNode = document.createElement('span')
-    badgeNode.className = 'ticket-action-badge'
-    badgeNode.textContent = badge
-    item.append(badgeNode)
-  }
-  if (detail) {
-    const detailNode = document.createElement('span')
-    detailNode.className = 'ticket-action-detail'
-    detailNode.textContent = detail
-    item.append(detailNode)
-  }
-  return item
-}
-
-function renderTicketActions(item) {
-  const actions = document.createElement('div')
-  actions.className = 'ticket-result-actions'
-  const automationDetail = ''
-  actions.append(createTicketAction(
-    '自动化',
-    item.automationStatusText,
-    automationDetail,
-    item.automationTone,
-    item.automationNeedsAttention ? '需关注' : '',
-    [item.automationStatusText, item.automationOrderNo ? `单号 ${item.automationOrderNo}` : '', item.automationAckedAt].filter(Boolean).join(' · ')
-  ))
-  actions.append(createTicketAction(
-    '协同',
-    item.collaborationStatusText,
-    '',
-    item.collaborationTone,
-    '',
-    [item.collaborationSource, item.collaborationStatusText, item.collaborationSummary, item.collaborationTime].filter(Boolean).join(' · ')
-  ))
-  return actions
-}
-
-function createTicketContent(label, value) {
-  const item = document.createElement('span')
-  item.className = 'ticket-content'
+  item.className = 'ticket-detail-item'
   const labelNode = document.createElement('em')
   labelNode.textContent = label
   const valueNode = document.createElement('span')
@@ -173,58 +125,148 @@ function createTicketContent(label, value) {
   return item
 }
 
-function renderTicketTimeline(item) {
-  const wrap = document.createElement('div')
-  wrap.className = 'ticket-timeline'
+function createTicketTagGroup(kind, label, value, badge) {
+  const group = document.createElement('span')
+  group.className = `ticket-tag-group is-${kind}${value ? '' : ' is-empty'}`
+  group.title = [label, value, badge].filter(Boolean).join(' · ')
+  const labelNode = document.createElement('span')
+  labelNode.className = 'ticket-tag-label'
+  labelNode.textContent = label
+  const valueNode = document.createElement('span')
+  valueNode.className = 'ticket-tag-value'
+  valueNode.textContent = value || '—'
+  group.append(labelNode, valueNode)
+  if (badge) {
+    const badgeNode = document.createElement('span')
+    badgeNode.className = 'ticket-tag-badge'
+    badgeNode.textContent = badge
+    group.append(badgeNode)
+  }
+  return group
+}
+
+function renderTicketTags(item) {
+  const tags = document.createElement('div')
+  tags.className = 'ticket-result-tags'
+  tags.append(
+    createTicketTagGroup('automation', '自动化', item.automationStatusText, item.automationNeedsAttention ? '需关注' : ''),
+    createTicketTagGroup('collaboration', '协同', item.collaborationStatusText, '')
+  )
+  return tags
+}
+
+function renderTicketFooter(item) {
+  const footer = document.createElement('div')
+  footer.className = 'ticket-footer'
+  const row = document.createElement('div')
+  row.className = 'ticket-footer-row'
   const toggle = document.createElement('button')
   toggle.type = 'button'
   toggle.className = 'ticket-timeline-toggle'
   toggle.setAttribute('aria-expanded', 'false')
   const label = document.createElement('span')
-  label.textContent = `处理时间线（${item.timeline.length}）`
+  label.textContent = '处理时间线'
   const arrow = document.createElement('span')
   arrow.className = 'ticket-timeline-arrow'
   arrow.textContent = '▾'
   toggle.append(label, arrow)
+  row.append(toggle, renderTicketTags(item))
   const list = document.createElement('ol')
   list.className = 'ticket-timeline-list'
   list.hidden = true
-  for (const entry of item.timeline) {
-    const row = document.createElement('li')
-    const head = document.createElement('div')
-    head.className = 'ticket-timeline-head'
-    const title = document.createElement('span')
-    title.className = 'ticket-timeline-title'
-    title.textContent = entry.title
-    head.append(title)
-    if (entry.time) {
-      const time = document.createElement('time')
-      time.className = 'ticket-timeline-time'
-      time.dateTime = entry.time
-      time.textContent = entry.time.slice(5)
-      head.append(time)
-    }
-    row.append(head)
-    if (entry.content) {
-      const content = document.createElement('p')
-      content.textContent = entry.content
-      row.append(content)
-    }
-    list.append(row)
+  let loaded = false
+  let loading = false
+  let expanded = false
+
+  function setExpanded(open) {
+    expanded = open
+    list.hidden = !open
+    toggle.setAttribute('aria-expanded', String(open))
+    if (open) requestAnimationFrame(() => footer.scrollIntoView({ block: 'nearest', behavior: reduceMotion.matches ? 'instant' : 'smooth' }))
   }
-  if (!item.timeline.length) {
+
+  function showMessage(message) {
+    list.replaceChildren()
     const empty = document.createElement('li')
     empty.className = 'ticket-timeline-empty'
-    empty.textContent = '暂无处理记录'
+    empty.textContent = message
     list.append(empty)
   }
-  toggle.addEventListener('click', () => {
-    const open = !list.hidden
-    list.hidden = open
-    toggle.setAttribute('aria-expanded', String(!open))
+
+  function renderItems(items) {
+    list.replaceChildren()
+    if (!items.length) {
+      showMessage('暂无处理记录')
+      return
+    }
+    for (const entry of items) {
+      const row = document.createElement('li')
+      row.className = 'ticket-timeline-item'
+      if (entry.time) {
+        const time = document.createElement('time')
+        time.className = 'ticket-timeline-time'
+        time.dateTime = entry.time
+        time.textContent = entry.time
+        row.append(time)
+        const sep = document.createElement('span')
+        sep.className = 'ticket-timeline-sep'
+        sep.textContent = '-'
+        row.append(sep)
+      }
+      const text = document.createElement('span')
+      text.className = 'ticket-timeline-text'
+      text.textContent = entry.content || entry.title || '记录'
+      text.title = [entry.title, entry.content].filter(Boolean).join(' · ')
+      row.append(text)
+      list.append(row)
+    }
+  }
+
+  async function load() {
+    if (!item.id) { showMessage('缺少工单编号'); return false }
+    const bridge = window.nexusHome
+    if (!bridge || typeof bridge.ticketTimeline !== 'function') { showMessage('当前环境不支持处理时间线'); return false }
+    loading = true
+    label.textContent = '处理时间线（加载中…）'
+    toggle.setAttribute('aria-busy', 'true')
+    try {
+      const result = await bridge.ticketTimeline(item.id)
+      if (!result || result.ok !== true) {
+        showMessage(result?.message || '时间线加载失败，请稍后重试')
+        label.textContent = '处理时间线'
+        return false
+      }
+      const items = Array.isArray(result.items) ? result.items : []
+      loaded = true
+      label.textContent = '处理时间线'
+      renderItems(items)
+      return true
+    } catch {
+      showMessage('时间线加载失败，请检查网络后重试')
+      label.textContent = '处理时间线'
+      return false
+    } finally {
+      loading = false
+      toggle.removeAttribute('aria-busy')
+    }
+  }
+
+  toggle.addEventListener('click', async () => {
+    if (loading) return
+    if (!loaded) {
+      const ok = await load()
+      setExpanded(true)
+      if (!ok) return
+    } else {
+      setExpanded(!expanded)
+    }
   })
-  wrap.append(toggle, list)
-  return wrap
+  if (Array.isArray(item.timeline) && item.timeline.length) {
+    loaded = true
+    renderItems(item.timeline)
+  }
+  footer.append(row, list)
+  return footer
 }
 
 function renderTicketResults(items, truncated) {
@@ -253,18 +295,13 @@ function renderTicketResults(items, truncated) {
     const title = document.createElement('strong')
     title.textContent = item.title || '未填写工单问题'
     row.append(line, title)
-    const content = document.createElement('div')
-    content.className = 'ticket-content-line'
-    const divider = document.createElement('span')
-    divider.className = 'ticket-content-divider'
-    content.append(
-      createTicketContent('问题描述', item.description),
-      divider,
-      createTicketContent('处理方案', item.solution)
+    const panel = document.createElement('div')
+    panel.className = 'ticket-detail-panel'
+    panel.append(
+      createTicketDetailItem('问题描述', item.description),
+      createTicketDetailItem('处理方案', item.solution)
     )
-    row.append(content)
-    row.append(renderTicketActions(item))
-    if (item.timeline?.length) row.append(renderTicketTimeline(item))
+    row.append(panel, renderTicketFooter(item))
     fragment.append(row)
   }
   searchResults.append(fragment)
@@ -275,7 +312,6 @@ function renderTicketResults(items, truncated) {
     searchResults.append(more)
   }
 }
-
 async function runTicketSearch() {
   if (searchPending) return
   const keyword = searchInput.value.trim()

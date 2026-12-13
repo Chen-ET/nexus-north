@@ -23,6 +23,7 @@ import { buildDingAuthorizeUrl, extractDingAuthCode } from './auth/dingtalk-auth
 import { formatExpiryTime } from './core/profile-format'
 import { buildTicketComposeUrl, parseTicketComposeEvent } from './features/ticket-compose'
 import { normalizeTicketKeyword, searchTickets } from './features/ticket-search'
+import { fetchTicketTimeline } from './features/ticket-timeline'
 import { isWorkbenchRoute } from './features/workbench-routes'
 import {
   buildSeedScript, CLEAR_WEB_SESSION_SCRIPT, dingLoginRequest, dingSelectAccountRequest, loginRequest,
@@ -2040,6 +2041,34 @@ function setupTicketSearchIpc(): void {
     })
   })
 }
+/** 首页工单检索的“处理时间线”：点击时才按工单 ID 拉取，不在分页接口里预取。 */
+function setupTicketTimelineIpc(): void {
+  ipcMain.handle('ticket-timeline:query', async (event, raw: unknown) => {
+    if (!pageView || pageView.webContents.isDestroyed() || event.sender !== pageView.webContents) {
+      return { ok: false, code: 'INVALID', message: '当前页面不支持处理时间线' }
+    }
+    try {
+      const frame = event.senderFrame
+      if (!frame || frame !== pageView.webContents.mainFrame) return { ok: false, code: 'INVALID', message: '当前页面不支持处理时间线' }
+      const url = new URL(frame.url)
+      if (url.protocol !== 'desktop:' || url.hostname !== 'home') return { ok: false, code: 'INVALID', message: '当前页面不支持处理时间线' }
+    } catch {
+      return { ok: false, code: 'INVALID', message: '当前页面不支持处理时间线' }
+    }
+    const ticketId = Number(raw)
+    if (!Number.isInteger(ticketId) || ticketId <= 0) return { ok: false, code: 'INVALID', message: '工单编号无效' }
+    const session = await ensureSession()
+    if (!session) return { ok: false, code: 'UNAUTHENTICATED', message: '登录状态已失效，请重新登录后再查看' }
+    log(`工单时间线 ticketId=${ticketId}`)
+    return fetchTicketTimeline({
+      apiBaseUrl: new URL(config.webApiPath, config.siteUrl).href,
+      ticketId,
+      accessToken: session.accessToken,
+      tenantId: config.tenantId,
+      fetchImpl: (url, init) => net.fetch(url, init)
+    })
+  })
+}
 async function openUpdateCenter(): Promise<void> {
   if (!mainWindow) return
   if (!updateCenterWindow || updateCenterWindow.isDestroyed()) {
@@ -2357,6 +2386,7 @@ async function start(): Promise<void> {
   setupUpdateCenterIpc()
   setupTicketComposeIpc()
   setupTicketSearchIpc()
+  setupTicketTimelineIpc()
   setupLoginIpc()
   if (!smoke) await completeStartup(presentStartup())
   // 启动动画结束即关闭启动页：它始终置顶，若留到进入首页才关，会盖住登录窗口并拦截点击。
