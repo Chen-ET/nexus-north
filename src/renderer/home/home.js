@@ -29,7 +29,9 @@ function showSlide(index) {
 function updateAutoPlay() {
   clearInterval(timer)
   timer = undefined
-  if (!document.hidden && !hovered && !focused && !reduceMotion.matches) timer = setInterval(() => showSlide(current + 1), 6500)
+  // 窗口失焦时 effects.js 会挂上 is-effects-paused，轮播也一起停下来。
+  const idle = document.documentElement.classList.contains('is-effects-paused')
+  if (!document.hidden && !idle && !hovered && !focused && !reduceMotion.matches) timer = setInterval(() => showSlide(current + 1), 6500)
 }
 
 for (const dot of dots) {
@@ -40,6 +42,7 @@ carousel.addEventListener('mouseleave', () => { hovered = false; updateAutoPlay(
 carousel.addEventListener('focusin', () => { focused = true; updateAutoPlay() })
 carousel.addEventListener('focusout', event => { focused = carousel.contains(event.relatedTarget); updateAutoPlay() })
 document.addEventListener('visibilitychange', updateAutoPlay)
+document.addEventListener('nexus:effects', updateAutoPlay)
 reduceMotion.addEventListener('change', updateAutoPlay)
 
 for (const button of document.querySelectorAll('[data-notice]')) {

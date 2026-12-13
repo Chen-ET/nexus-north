@@ -13,6 +13,8 @@ body::before {
   z-index: -4;
 }
 
+/* 光晕本身就是径向渐变，不再叠加 filter: blur / mix-blend-mode：
+   这两项会额外多出一次整层离屏合成，动画时每帧都要重算。 */
 .aurora {
   position: fixed;
   z-index: -3;
@@ -20,9 +22,7 @@ body::before {
   height: 70vh;
   border-radius: 50%;
   pointer-events: none;
-  filter: blur(74px);
-  opacity: .45;
-  mix-blend-mode: screen;
+  opacity: .52;
   will-change: transform;
 }
 
@@ -53,6 +53,7 @@ body::before {
   animation: aurora-drift-c 26s ease-in-out infinite alternate;
 }
 
+/* 星尘保持静态：原来的 background-position 动画会每帧重绘整屏。 */
 .dust {
   position: fixed;
   inset: 0;
@@ -64,22 +65,22 @@ body::before {
     radial-gradient(circle, rgba(184, 224, 223, .62) 0 1px, transparent 1.5px);
   background-size: 213px 249px, 337px 293px;
   background-position: 0 0, 80px 140px;
-  animation: dust-drift 62s linear infinite;
 }
 
+/* 呼吸光球用径向渐变代替 blur(88px) 的实色圆。 */
 .ambient {
   z-index: -1;
   opacity: .2;
-  filter: blur(88px);
+  filter: none;
 }
 
 .orb-one {
-  background: #6b8fc8;
+  background: radial-gradient(circle, rgba(107, 143, 200, .78), rgba(107, 143, 200, .22) 46%, transparent 74%);
   animation: ambient-breathe 27s ease-in-out infinite alternate;
 }
 
 .orb-two {
-  background: #5da4a0;
+  background: radial-gradient(circle, rgba(93, 164, 160, .78), rgba(93, 164, 160, .22) 46%, transparent 74%);
   animation: ambient-breathe 35s ease-in-out -12s infinite alternate;
 }
 
@@ -97,8 +98,7 @@ body::before {
     inset 0 -16px 30px rgba(5, 23, 38, .12),
     0 20px 54px rgba(3, 17, 31, .28),
     0 0 0 1px rgba(175, 229, 243, .04);
-  backdrop-filter: blur(12px) saturate(165%);
-  -webkit-backdrop-filter: blur(12px) saturate(165%);
+  /* 面板后面就是柔和的渐变，backdrop-filter 看不出差别，却要每帧重算整块背景。 */
 }
 
 .glass::before {
@@ -118,16 +118,11 @@ body::before {
     radial-gradient(circle at 84% 42%, rgba(235, 255, 255, .3) 0 1px, transparent 1.4px),
     linear-gradient(132deg, rgba(255, 255, 255, .04), transparent 21%, transparent 72%, rgba(139, 225, 235, .035));
   background-size: 170% 170%, 170% 170%, 170% 170%, 170% 170%, 170% 170%, 170% 170%, 170% 170%, 170% 170%;
-  animation: caustic-drift 26s ease-in-out infinite alternate;
+  background-position: 0% 18%, 62% 34%, 28% 82%, 90% 70%, 23% 37%, 61% 58%, 84% 42%, 0% 0%;
   box-shadow:
     inset 0 1px 1px rgba(255, 255, 255, .2),
     inset 0 16px 24px rgba(221, 250, 255, .025),
     inset 0 -12px 22px rgba(4, 24, 38, .08);
-}
-
-.right .glass::before {
-  animation-duration: 31s;
-  animation-delay: -9s;
 }
 
 .glass > * {
@@ -144,12 +139,7 @@ body::before {
   border-radius: inherit;
   background: linear-gradient(115deg, transparent 30%, rgba(226, 249, 255, .05) 47%, transparent 62%);
   background-size: 260% 100%;
-  background-position: 130% 0;
-  animation: panel-sheen 16s ease-in-out infinite;
-}
-
-.right .glass::after {
-  animation-delay: -8s;
+  background-position: 64% 0;
 }
 
 @keyframes aurora-drift-a {
@@ -170,26 +160,14 @@ body::before {
   100% { transform: translate3d(-3%, -4%, 0) scale(1); }
 }
 
-@keyframes dust-drift {
-  from { background-position: 0 0, 80px 140px; }
-  to { background-position: 213px 498px, -257px 433px; }
-}
-
 @keyframes ambient-breathe {
   from { transform: translate3d(0, 0, 0) scale(1); opacity: .15; }
   to { transform: translate3d(20px, -14px, 0) scale(1.1); opacity: .23; }
 }
 
-@keyframes panel-sheen {
-  0%, 25% { background-position: 135% 0; }
-  65%, 100% { background-position: -35% 0; }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .aurora,
-  .ambient,
-  .dust,
-  .glass::after {
+  .ambient {
     animation: none !important;
   }
 }
@@ -203,10 +181,12 @@ body::before { z-index: -7; }
   width: 140vw;
   height: 16vh;
   pointer-events: none;
-  filter: blur(24px);
   opacity: .38;
   transform-origin: center;
   background: linear-gradient(90deg, transparent 4%, rgba(135, 189, 235, .38) 32%, rgba(160, 213, 228, .16) 52%, transparent 92%);
+  /* 用静态渐变遮罩代替 blur，边缘柔化一次即可，动画只走 transform。 */
+  mask-image: linear-gradient(180deg, transparent, rgba(0, 0, 0, .9) 32%, rgba(0, 0, 0, .9) 68%, transparent);
+  -webkit-mask-image: linear-gradient(180deg, transparent, rgba(0, 0, 0, .9) 32%, rgba(0, 0, 0, .9) 68%, transparent);
   animation: ribbon-flow 21s ease-in-out infinite alternate;
 }
 .ribbon-one { top: 22%; transform: rotate(-13deg); }
@@ -232,7 +212,6 @@ body::before { z-index: -7; }
   background-size: 74px 74px, 74px 74px;
   mask-image: radial-gradient(ellipse at 50% 42%, rgba(0, 0, 0, .74), transparent 72%);
   -webkit-mask-image: radial-gradient(ellipse at 50% 42%, rgba(0, 0, 0, .74), transparent 72%);
-  animation: grid-drift 46s linear infinite;
 }
 .fx-canvas {
   position: fixed;
@@ -247,10 +226,7 @@ body::before { z-index: -7; }
 
 .glass {
   overflow: hidden;
-  background-size: 190% 190%;
-  animation: glass-flow 30s ease-in-out infinite alternate;
 }
-.right .glass { animation-delay: -9s; }
 
 @keyframes ribbon-flow {
   0% { transform: translate3d(-5%, -1%, 0) rotate(-13deg) scaleY(.9); }
@@ -262,26 +238,16 @@ body::before { z-index: -7; }
   50% { transform: translate3d(-3%, -2%, 0) rotate(7deg) scaleY(1.1); }
   100% { transform: translate3d(-6%, 2%, 0) rotate(10deg) scaleY(.98); }
 }
-@keyframes grid-drift {
-  from { background-position: 0 0, 0 0; }
-  to { background-position: 74px 148px, 148px 74px; }
-}
-@keyframes caustic-drift {
-  0% { background-position: 0% 18%, 62% 34%, 28% 82%, 90% 70%, 23% 37%, 61% 58%, 84% 42%, 0% 0%; }
-  50% { background-position: 8% 10%, 70% 42%, 20% 74%, 82% 62%, 30% 44%, 55% 51%, 76% 48%, 0% 0%; }
-  100% { background-position: 3% 26%, 55% 28%, 36% 90%, 95% 78%, 18% 31%, 68% 63%, 90% 36%, 0% 0%; }
-}
-
-@keyframes glass-flow {
-  0% { background-position: 0% 30%; }
-  100% { background-position: 100% 70%; }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .ribbon, .grid-field, .fx-canvas, .glass, .glass::before, .glass::after { animation: none !important; }
+  .ribbon, .fx-canvas { animation: none !important; }
 }
 
-
+/* 窗口被其他窗口盖住或最小化时冻结全部动画：看不见的界面不该继续占用 GPU。 */
+html.is-effects-paused *,
+html.is-effects-paused *::before,
+html.is-effects-paused *::after {
+  animation-play-state: paused !important;
+}
 
 
 
