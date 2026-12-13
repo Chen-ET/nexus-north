@@ -13,7 +13,7 @@ import { enforceMacInstallLocation } from './platform/mac-install-location'
 import { canDownloadUpdate, downloadPage, downloadAfterConfirmation } from './updates/update-policy'
 import { selectDmg, downloadDmg, verifyDmg, type DmgAsset } from './updates/dmg-update'
 import { NotificationGate } from './features/desktop-notifications'
-import { isWorkspacePage, parseWebVersion, shouldPromptWebVersion } from './updates/web-version'
+import { isWorkspacePage, parseWebVersion, shouldPromptWebVersion, type WebVersionInfo } from './updates/web-version'
 import { WebUpdateNotice } from './updates/web-update-notice'
 import { decideUpdateNotice } from './updates/update-notice-policy'
 import { buildPageContextMenu, type ContextAction } from './features/context-menu'
@@ -756,6 +756,8 @@ async function enterWorkspace(session: DesktopSession, route?: string): Promise<
   forceLightColorScheme(page())
   // 进入工作台会重新加载最新页面，重置基线，避免把刚加载的版本当成“待刷新”再提示一次。
   lastVersion = ''
+  // 自动检查关闭时也静默记录一次基线，让工作台里的手动检查第一次就能判断版本变化。
+  void syncWebVersionBaseline()
   try {
     // 先在同源登录页写入令牌，再进入工作台：Web 路由守卫会直接认作已登录，不再要求重复输入密码。
     seedingSession = true
@@ -1093,7 +1095,59 @@ function setupSession(): void {
     })
   })
 }
+/** Web 自动检查默认关闭，只保留手动检查；用户可在设置菜单或托盘菜单里开启。 */
+function webAutoCheckEnabled(): boolean {
+  return preferences.webAutoCheckEnabled === true
+}
+// 每次开关都会推进令牌，避免“开启后马上关闭”时残留的异步检查又装回定时器。
+let webAutoCheckToken = 0
+function stopWebAutoCheck(): void {
+  webAutoCheckToken++
+  if (versionTimer) { clearInterval(versionTimer); versionTimer = undefined }
+}
+/** 开启自动检查：先静默建立一次基线，之后按配置间隔检测。 */
+async function startWebAutoCheck(): Promise<void> {
+  stopWebAutoCheck()
+  const token = webAutoCheckToken
+  if (!config.webVersionUrl) return
+  await checkWebVersion()
+  if (token !== webAutoCheckToken) return
+  versionTimer = setInterval(() => void checkWebVersion(), config.webVersionIntervalSeconds * 1000)
+  versionTimer.unref()
+}
+function setWebAutoCheck(enabled: boolean): void {
+  preferences.webAutoCheckEnabled = enabled
+  savePreferences()
+  if (enabled) void startWebAutoCheck().catch(error => log(`Web 自动检查启动失败: ${String(error)}`))
+  else stopWebAutoCheck()
+  log(`Web 自动更新检查已${enabled ? '开启' : '关闭'}`)
+  refreshTrayMenu()
+}
+async function fetchWebVersionInfo(): Promise<WebVersionInfo> {
+  const response = await net.fetch(config.webVersionUrl, { cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000) })
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  const text = await response.text()
+  if (text.length > 16384) throw new Error('版本文件过大')
+  const info = parseWebVersion(text)
+  if (!info) throw new Error('版本文件格式不正确')
+  return info
+}
+/**
+ * 静默记录当前版本基线：自动检查关闭时也要有基线，
+ * 否则工作台里第一次手动“检查 Web 更新”只能建立基线、判断不出新版本。
+ */
+async function syncWebVersionBaseline(): Promise<void> {
+  if (!config.webVersionUrl) return
+  try {
+    lastVersion = (await fetchWebVersionInfo()).version
+    log(`Web 版本基线：${lastVersion}`)
+  } catch (error) {
+    log(`Web 版本基线读取失败: ${String(error)}`)
+  }
+}
 async function checkWebVersion(manual = false): Promise<void> {
+  // 自动检查默认关闭：关闭后残留的定时器也不能再弹窗，手动检查不受影响。
+  if (!manual && !webAutoCheckEnabled()) return
   if (!config.webVersionUrl) {
     if (manual) await showAppDialog({
       title: 'Web 版本检测',
@@ -1107,12 +1161,7 @@ async function checkWebVersion(manual = false): Promise<void> {
   webCheckBusy = true
   webCheckStartedAt = Date.now()
   try {
-    const response = await net.fetch(config.webVersionUrl, { cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000) })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const text = await response.text()
-    if (text.length > 16384) throw new Error('版本文件过大')
-    const info = parseWebVersion(text)
-    if (!info) throw new Error('版本文件格式不正确')
+    const info = await fetchWebVersionInfo()
     const changed = Boolean(lastVersion && lastVersion !== info.version)
     const inWorkspace = isWorkspaceActive()
     let pathname = '/'
@@ -1653,6 +1702,8 @@ function showSettingsMenu(): void {
     version: updateAvailableVersion || '',
     ready: updateReady ? '1' : '0'
   })
+  // 没有配置 Web 版本文件时不显示自动检查开关。
+  if (config.webVersionUrl) params.set('webauto', webAutoCheckEnabled() ? '1' : '0')
   const menu = new BrowserWindow({
     width, height, x, y, parent: mainWindow, modal: false, frame: false, resizable: false,
     minimizable: false, maximizable: false, fullscreenable: false, show: false, skipTaskbar: true,
@@ -1672,6 +1723,11 @@ function showSettingsMenu(): void {
     if (command === 'notify-toggle') {
       runSettingsCommand(command)
       void menu.webContents.executeJavaScript(`document.querySelector('#notify').classList.toggle('checked', ${preferences.desktopNotificationsEnabled !== false})`)
+      return
+    }
+    if (command === 'web-auto-toggle') {
+      setWebAutoCheck(!webAutoCheckEnabled())
+      void menu.webContents.executeJavaScript(`document.querySelector('#web-auto').classList.toggle('checked', ${webAutoCheckEnabled()})`)
       return
     }
     if (command === 'close-ask' || command === 'close-tray' || command === 'close-exit') {
@@ -2181,6 +2237,7 @@ function buildApplicationMenu(): Menu {
     } },
     { label: '发送测试通知', click: () => afterMenuClose(sendTestNotification) },
     ...(process.platform === 'darwin' ? [{ label: '打开系统通知设置', click: () => { void shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension') } }] : []),
+    { label: 'Web 自动检查更新', type: 'checkbox', checked: webAutoCheckEnabled(), click: item => setWebAutoCheck(item.checked) },
     { label: updateAvailableVersion ? `检查客户端更新（${updateAvailableVersion}）` : '检查客户端更新', click: () => afterMenuClose(() => { void openUpdateCenter() }) },
     { label: '安装已下载的更新', click: () => afterMenuClose(() => { void installShellUpdate() }) },
     { label: '打开日志目录', click: () => { void shell.openPath(app.getPath('logs')) } },
@@ -3061,11 +3118,8 @@ async function start(): Promise<void> {
     return
   }
   try { makeTray() } catch (error) { log(`托盘初始化失败，关闭窗口将退出应用: ${String(error)}`) }
-  if (config.webVersionUrl) {
-    await checkWebVersion()
-    versionTimer = setInterval(() => void checkWebVersion(), config.webVersionIntervalSeconds * 1000)
-    versionTimer.unref()
-  }
+  // Web 自动检查默认关闭，只有用户在设置里开启后才定时检测；手动检查始终可用。
+  if (config.webVersionUrl && webAutoCheckEnabled()) await startWebAutoCheck()
   setupUpdater()
   loadHome()
 }
@@ -3169,10 +3223,3 @@ if (process.platform === 'darwin' && app.isPackaged) {
     else if (result === 'exit') app.quit()
   }).catch(startupFailure)
 } else startSingleInstance()
-
-
-
-
-
-
-

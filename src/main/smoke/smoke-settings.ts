@@ -28,15 +28,19 @@ export async function smokeSettings(win: BrowserWindow): Promise<void> {
   const menu = await menuWindow.webContents.executeJavaScript(`(() => ({
     labels: [...document.querySelectorAll('.menu > a, .submenu summary, .submenu-panel a')].map(node => node.textContent.trim()),
     notifyChecked: document.querySelector('#notify').classList.contains('checked'),
+    webAutoChecked: document.querySelector('#web-auto').classList.contains('checked'),
     closeChecked: document.querySelector('.submenu-panel a.checked')?.dataset.close,
     installDisabled: document.querySelector('#install-update').classList.contains('disabled')
-  }))()`) as { labels: string[]; notifyChecked: boolean; closeChecked?: string; installDisabled: boolean }
+  }))()`) as { labels: string[]; notifyChecked: boolean; webAutoChecked: boolean; closeChecked?: string; installDisabled: boolean }
   for (const expected of ['安装已下载的更新', '打开日志目录', '桌面业务通知', '关闭窗口时', '刷新页面', '退出']) {
     assert.ok(menu.labels.some(label => label.startsWith(expected)), expected)
   }
   assert.equal(menu.labels.includes('检查 Web 更新'), false, 'Web 更新入口应跟随工作台，而不是全局设置')
   assert.ok(menu.labels.some(label => label.startsWith('检查客户端更新')))
   assert.equal(menu.notifyChecked, true)
+  // Web 自动检查默认关闭，配置了版本文件时开关可见。
+  assert.equal(menu.webAutoChecked, false, 'Web 自动检查默认关闭')
+  assert.ok(menu.labels.some(label => label.startsWith('Web 自动检查更新')))
   assert.ok(['ask', 'tray', 'exit'].includes(menu.closeChecked || ''))
   assert.equal(menu.installDisabled, true)
   await menuWindow.webContents.executeJavaScript(`document.querySelector('#notify').click(); true`)
@@ -46,6 +50,14 @@ export async function smokeSettings(win: BrowserWindow): Promise<void> {
   await menuWindow.webContents.executeJavaScript(`document.querySelector('#notify').click(); true`)
   await new Promise(resolve => setTimeout(resolve, 120))
   assert.equal(await menuWindow.webContents.executeJavaScript(`document.querySelector('#notify').classList.contains('checked')`), true)
+  // Web 自动检查默认关闭，点一下应开启并保持菜单打开，再点一下关闭。
+  await menuWindow.webContents.executeJavaScript(`document.querySelector('#web-auto').click(); true`)
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.equal(menuWindow.isDestroyed(), false, '切换 Web 自动检查后菜单保持打开')
+  assert.equal(await menuWindow.webContents.executeJavaScript(`document.querySelector('#web-auto').classList.contains('checked')`), true)
+  await menuWindow.webContents.executeJavaScript(`document.querySelector('#web-auto').click(); true`)
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.equal(await menuWindow.webContents.executeJavaScript(`document.querySelector('#web-auto').classList.contains('checked')`), false)
   if (process.env.NEXUS_MENU_SCREENSHOT) {
     const { mkdirSync, writeFileSync } = await import('node:fs')
     const { join } = await import('node:path')

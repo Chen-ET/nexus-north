@@ -6,8 +6,14 @@
   const ready = params.get('ready') === '1'
   const checkUpdate = document.querySelector('#check-update')
   const installUpdate = document.querySelector('#install-update')
+  const webAuto = document.querySelector('#web-auto')
 
   notify?.classList.toggle('checked', params.get('notifications') !== '0')
+  // 未配置 Web 版本文件时主进程不传 webauto，隐藏这个开关。
+  if (webAuto) {
+    if (params.get('webauto') === null) webAuto.hidden = true
+    else webAuto.classList.toggle('checked', params.get('webauto') === '1')
+  }
   document.querySelectorAll('[data-close]').forEach(node => {
     node.classList.toggle('checked', node.dataset.close === closeBehavior)
   })
